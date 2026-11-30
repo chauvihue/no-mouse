@@ -18,8 +18,13 @@
 // Stage 2, tap or not: DECISION_DELAY_S after p, the features below are computed from
 //   [p - 1 s, p + 150 ms] and a logistic model (TapModel) scores them. The score must reach the model's
 //   threshold, lowered by sensitivity. Quiet before, short ring, quiet again 100-150 ms later = tap.
-// Stage 3, which finger: an LDA model (SideModel) on the tap's peak amplitude and its spectral share (lpk, lfshare).
-//   Neither uses the sensitivity. A personal profile (teach.ts) moves the class centres and the gate.
+//   The gate also sees tilt: the angle between the mean raw accel 1 s..0.5 s before the peak and the mean 300..50 ms
+//   before (gAngPre) or 50..150 ms after (gAngPost). A tap leaves the hand's orientation alone; a lift, a palm
+//   press or a rotation turns it.
+// Stage 3, which finger: an LDA model (SideModel) on the tap's peak amplitude and its spectral share (lpk, lfshare),
+//   each taken relative to the session's typical tap (the median over both fingers): x = feature - ref.
+//   ref comes from the Teach profile, else from the model (training average). Neither uses the sensitivity.
+//   A personal profile (teach.ts) moves ref, the class centres and the gate.
 
 import { CLICK_MODEL } from './model.ts';
 
@@ -38,9 +43,10 @@ export interface TapModel {
 /** Linear discriminant between index (L) and pinky (R): shared covariance, class means in feature space. */
 export interface SideModel {
   features: string[];
-  muL: number[];
+  muL: number[];        // class centres, in the relative features (feature - ref)
   muR: number[];
   cov: number[];        // k x k, row-major, pooled within-class covariance
+  ref?: number[];       // fallback typical tap (median over both fingers), used without a Teach profile; none = 0
 }
 
 export interface ClickModel {
@@ -51,8 +57,9 @@ export interface ClickModel {
 
 /** Per-user adjustment learned by the teach step (see teach.ts). Every field is optional. */
 export interface ClickProfile {
-  muL?: number[];       // index class centre, in SideModel feature order
+  muL?: number[];       // index class centre, in SideModel feature order (relative features)
   muR?: number[];       // pinky class centre
+  ref?: number[];       // this session's typical tap (median of the taught taps), in SideModel feature order
   gateShift?: number;   // added to the tap model's threshold
   ampMinG?: number;     // replaces AMP_MIN_G
 }
@@ -100,6 +107,8 @@ export const FEATURE_NAMES = [
   'prelf',      // ln(aLF rms 40-300 ms before / peak + 0.01): slow motion just before (a hand coming down)
   'lpreg',      // ln(1 + gyro rms 40-300 ms before, deg/s)
   'lpostg',     // ln(1 + gyro rms 30-100 ms after, deg/s)
+  'gAngPre',    // ln(1 + angle in degrees, mean raw accel 1000-500 ms before vs 300-50 ms before): tilt before the tap
+  'gAngPost',   // ln(1 + angle in degrees, mean raw accel 1000-500 ms before vs 50-150 ms after): tilt left behind
 ] as const;
 
 export const DECISION_DELAY_S = 0.15;
@@ -115,7 +124,8 @@ const MAX_HALF_SEARCH_S = 0.2;
 
 // ring buffer slots
 const TIME = 0, AX = 1, AY = 2, AZ = 3, GX = 4, GY = 5, GZ = 6, A20 = 7, A5 = 8, ALF = 9, GM = 10, G20 = 11;
-const SLOTS = 12;
+const RAW = 12;   // 12..14: raw ax, ay, az (not filtered), for the tilt features
+const SLOTS = 15;
 
 type FilterKind = 'hp' | 'lp';
 
@@ -320,6 +330,7 @@ export class ClickDetector {
       R[GX + k][m] = vg20;
       s20 += v20 * v20; s5 += v5 * v5; sLF += vLF * vLF; sGm += vg2 * vg2; sG20 += vg20 * vg20;
     }
+    R[RAW][m] = s.ax; R[RAW + 1][m] = s.ay; R[RAW + 2][m] = s.az;
     R[A20][m] = Math.sqrt(s20);
     R[A5][m] = Math.sqrt(s5);
     R[ALF][m] = Math.sqrt(sLF);
@@ -400,6 +411,24 @@ export class ClickDetector {
     return r - l + 1;
   }
 
+  /** Mean raw accel over samples a..b (clamped to the stream start), or null if the range is empty. */
+  private meanRaw(a: number, b: number): number[] | null {
+    a = Math.max(a, 0);
+    if (b < a) return null;
+    const mask = this.mask, R = this.ring;
+    const v = [0, 0, 0];
+    for (let j = a; j <= b; j++) for (let k = 0; k < 3; k++) v[k] += R[RAW + k][j & mask];
+    const n = b - a + 1;
+    return [v[0] / n, v[1] / n, v[2] / n];
+  }
+
+  /** ln(1 + angle in degrees between two vectors); 0 (no tilt) when one is missing. */
+  private lnAngle(u: number[] | null, v: number[] | null): number {
+    if (!u || !v) return 0;
+    const c = (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (Math.hypot(u[0], u[1], u[2]) * Math.hypot(v[0], v[1], v[2]) + 1e-12);
+    return Math.log(1 + (Math.acos(Math.max(-1, Math.min(1, c))) * 180) / Math.PI);
+  }
+
   private features(p: number): Record<string, number> {
     const ms = (x: number) => this.ms(x);
     const pk = this.ring[A20][p & this.mask];
@@ -416,6 +445,7 @@ export class ClickDetector {
     const preG = this.rms(GM, p - ms(300), p - ms(40));
     const postG2 = this.rms(GM, p + ms(30), p + ms(100));
     const g20 = this.maxIn(G20, p - ms(20), p + ms(20));
+    const early = this.meanRaw(p - ms(1000), p - ms(500));
     const ln = Math.log;
     return {
       lpk: ln(pk),
@@ -434,6 +464,8 @@ export class ClickDetector {
       prelf: ln(preLF / pk + 0.01),
       lpreg: ln(1 + preG),
       lpostg: ln(1 + postG2),
+      gAngPre: this.lnAngle(early, this.meanRaw(p - ms(300), p - ms(50))),
+      gAngPost: this.lnAngle(early, this.meanRaw(p + ms(50), p + ms(150))),
     };
   }
 
@@ -448,7 +480,8 @@ export class ClickDetector {
     const model = this.model;
     if (!model) return { side: 'L', prob: 0.5 };
     const sm = model.side;
-    const x = sm.features.map(name => f[name]);
+    const ref = this.profile?.ref ?? sm.ref;
+    const x = sm.features.map((name, q) => f[name] - (ref ? ref[q] : 0));
     const pL = sideProbL(sm, x, this.profile?.muL ?? sm.muL, this.profile?.muR ?? sm.muR);
     return pL >= 0.5 ? { side: 'L', prob: pL } : { side: 'R', prob: 1 - pL };
   }

@@ -2,6 +2,8 @@
 //
 // Run:  npm run replay:clicks
 //
+// Checks 1-7 run once for every click model in algorithms/clicks/models (check names carry the model id).
+//
 // The live path is: serial text -> SerialStreamParser (src/ui/serial.ts) -> queue -> liveFrame's rate probe
 // and per-reading loop (src/ui/main.ts, copied below: 16 readings measure the board rate, the rest are
 // fed) -> ClickEngine.feed (algorithms/clicks/engine.ts, what the click tester calls) -> ClickDetector.
@@ -14,7 +16,15 @@
 //   3  0.2 % of the lines lost in transit (the parser drops the readings around the gap) barely changes it
 //   4  a hand that is moving while the noise level is learned (2.5 s of sliding, then the take) still works
 //   5  sensitivity only moves thresholds: events at 0.5x / 2x keep the same side as at 1x
-//   6  teaching (5 + 5 taps, a still and a moving hand) gives a valid profile that does not hurt a take
+//   6  teaching (5 + 5 taps, a still and a moving hand) gives a valid profile (typical tap `ref` included)
+//      that does not hurt a take
+//   7  a profile stored before `ref` existed still loads (gate shift and amplitude floor kept, no centres) and
+//      works; the model's tap-gate features, tilt included, are all computed and finite on every candidate
+//   8  (original only) the "original" model gives exactly the events the Nov 27 code gave on the click takes
+//      (count, finger sequence, sum of times: numbers taken from the code before the tilt gate and relative side)
+//   10 the whole mouse pipeline (clickSource 'model', as the app runs it) gives the same clicks as the detector alone
+//      (those after its own calibration), with the right sides, and the cursor does not move because of a click
+//   9  a profile taught on a relative model does not load for an absolute one, and the other way round
 
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -22,8 +32,11 @@ import { SerialStreamParser } from '../src/ui/serial.ts';
 import { ClickDetector } from '../../algorithms/clicks/detector.ts';
 import type { ClickEvent, ClickProfile, ImuReading, Side } from '../../algorithms/clicks/detector.ts';
 import { ClickEngine } from '../../algorithms/clicks/engine.ts';
-import { CLICK_MODEL } from '../../algorithms/clicks/model.ts';
+import { CLICK_MODELS } from '../../algorithms/clicks/models/index.ts';
+import type { ClickModel } from '../../algorithms/clicks/detector.ts';
 import { buildProfile, parseProfile } from '../../algorithms/clicks/teach.ts';
+import { Pipeline } from '../../algorithms/pipeline.ts';
+import { APP_PIPELINE_CONFIG } from '../../algorithms/config.ts';
 
 const DATA = fileURLToPath(new URL('../../data/', import.meta.url));
 const RATE_PROBE_N = 16; // same as main.ts
@@ -53,10 +66,10 @@ const rand = (): number => { rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
 
 interface Live { events: ClickEvent[]; engine: ClickEngine; rateHz: number; parser: SerialStreamParser }
 /** Pushes the lines through parser, rate probe and engine exactly as the live page does. dropEvery: lose that share of lines. */
-function replayLive(lines: string[], opts: { sensitivity?: number; profile?: ClickProfile | null; drop?: number } = {}): Live {
+function replayLive(model: ClickModel, lines: string[], opts: { sensitivity?: number; profile?: ClickProfile | null; drop?: number } = {}): Live {
   const queue: ImuReading[] = [];
   const parser = new SerialStreamParser((s) => queue.push(s));
-  const engine = new ClickEngine({ sensitivity: opts.sensitivity ?? 1, profile: opts.profile ?? null });
+  const engine = new ClickEngine({ sensitivity: opts.sensitivity ?? 1, profile: opts.profile ?? null, model });
   const live = { rateHz: 0, prevT: null as number | null, dts: [] as number[] };
   const events: ClickEvent[] = [];
   const frame = (): void => {            // main.ts liveFrame, click part only
@@ -90,11 +103,29 @@ function replayLive(lines: string[], opts: { sensitivity?: number; profile?: Cli
   return { events, engine, rateHz: live.rateHz, parser };
 }
 
-function direct(samples: ImuReading[], sensitivity = 1, profile: ClickProfile | null = null): ClickEvent[] {
-  const det = new ClickDetector({ sampleRateHz: 1000, sensitivity, profile });
+function direct(model: ClickModel, samples: ImuReading[], sensitivity = 1, profile: ClickProfile | null = null): ClickEvent[] {
+  const det = new ClickDetector({ sampleRateHz: 1000, sensitivity, profile, model });
   const out: ClickEvent[] = [];
   for (const s of samples) { const e = det.step(s); if (e) out.push(e); }
   return out;
+}
+
+/** The recording through the whole mouse pipeline (APP config, model source): its clicks, in the detector's event shape, and the cursor path. */
+function viaPipeline(model: ClickModel, samples: ImuReading[], profile: ClickProfile | null = null, clicksOn = true): { events: ClickEvent[]; calibEnd: number; frozenN: number; clickN: number; pathPx: number } {
+  const p = new Pipeline({ ...APP_PIPELINE_CONFIG, sampleRateHz: 1000, enableTaps: clicksOn, screenW: 1e6, screenH: 1e6 });
+  p.reset(5e5, 5e5);
+  p.setClickModel(model, profile);
+  let pathPx = 0, px = NaN, py = NaN;
+  const events: ClickEvent[] = [];
+  let calibEnd = 0, frozenN = 0;
+  for (const s of samples) {
+    const o = p.step(s);
+    if (o.phase === 'calibrating') calibEnd = s.t;
+    if (o.frozen) frozenN++;
+    if (o.phase === 'running') { if (!Number.isNaN(px)) pathPx += Math.hypot(o.cursor[0] - px, o.cursor[1] - py); px = o.cursor[0]; py = o.cursor[1]; }
+    if (o.tap) events.push({ t: o.tap.tTrigger, side: o.tap.finger === 'index' ? 'L' : 'R', prob: o.tap.confidence, peakG: o.tap.peakG, tapScore: NaN, accepted: true, features: {} });
+  }
+  return { events, calibEnd, frozenN, clickN: events.length, pathPx };
 }
 
 interface Win { t0: number; t1: number; label: Side }
@@ -132,92 +163,186 @@ const check = (name: string, pass: boolean, detail: string): void => {
   console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}: ${detail}`);
 };
 
-if (!CLICK_MODEL) throw new Error('no trained model: run npm run train:clicks first');
 const files = ['clicks_take01_2026-11-27_13-58-32.csv', 'clicks_take02_2026-11-27_14-05-43.csv'];
 const pans = ['panning_take01_2026-11-27_13-52-33.csv', 'panning_take02_2026-11-27_13-55-28.csv'];
 if (![...files, ...pans].every((f) => existsSync(DATA + f))) throw new Error('recordings missing in ../data');
 const clicks = files.map(load);
 const pan = pans.map(load);
 
-// 1 + 2: same taps as the direct run; same numbers as the offline evaluation
-for (const rec of [...clicks, ...pan]) {
-  const live = replayLive(rec.lines);
-  const dir = direct(rec.samples);
-  const sameTimes = live.events.length === dir.length && live.events.every((e, i) => Math.abs(e.t - dir[i].t) < 1e-6 && e.side === dir[i].side);
-  // the first RATE_PROBE_N readings are used up by the rate probe and the last one is held back by the parser
-  const near = live.events.filter((e) => dir.some((d) => Math.abs(d.t - e.t) < 1e-6 && d.side === e.side)).length;
-  check(`1 live == direct (${rec.name.slice(0, 14)})`, live.rateHz === 1000 && near >= dir.length - 1 && near >= live.events.length - 1,
-    `rate ${live.rateHz} Hz, ${live.events.length} live events, ${dir.length} direct, ${near} identical${sameTimes ? '' : ' (start-up filter state differs slightly)'}`);
-}
-for (const rec of clicks) {
-  const wins = windowsOf(rec);
-  const live = score(replayLive(rec.lines).events, wins), dir = score(direct(rec.samples), wins);
-  check(`2 accuracy (${rec.name.slice(0, 14)})`, live.det === dir.det && live.ok === dir.ok,
-    `live ${live.det}/${live.n} detected, ${live.ok} right side | offline ${dir.det}/${dir.n}, ${dir.ok}`);
-}
-
-// 3: lost lines
-{
-  let det = 0, ok = 0, n = 0, lost = 0;
-  for (const rec of clicks) {
-    const live = replayLive(rec.lines, { drop: 0.002 });
-    lost += live.parser.badLines;
-    const s = score(live.events, windowsOf(rec));
-    det += s.det; ok += s.ok; n += s.n;
+for (const info of CLICK_MODELS) {
+  const M = info.model, tag = `[${info.id}]`;
+  console.log(`\n== ${info.label} (${info.id}): ${M.tap.features.length} gate features, side ${M.side.ref ? 'relative' : 'absolute'} ==`);
+  // 1 + 2: same taps as the direct run; same numbers as the offline evaluation
+  for (const rec of [...clicks, ...pan]) {
+    const live = replayLive(M, rec.lines);
+    const dir = direct(M, rec.samples);
+    const sameTimes = live.events.length === dir.length && live.events.every((e, i) => Math.abs(e.t - dir[i].t) < 1e-6 && e.side === dir[i].side);
+    // the first RATE_PROBE_N readings are used up by the rate probe and the last one is held back by the parser
+    const near = live.events.filter((e) => dir.some((d) => Math.abs(d.t - e.t) < 1e-6 && d.side === e.side)).length;
+    check(`${tag} 1 live == direct (${rec.name.slice(0, 14)})`, live.rateHz === 1000 && near >= dir.length - 1 && near >= live.events.length - 1,
+      `rate ${live.rateHz} Hz, ${live.events.length} live events, ${dir.length} direct, ${near} identical${sameTimes ? '' : ' (start-up filter state differs slightly)'}`);
   }
-  check('3 lost lines (0.2 %)', det >= 0.9 * n && ok >= 0.9 * det, `${det}/${n} detected, ${ok} right side, ${lost} lines the parser dropped`);
-}
-
-// 4: moving hand while the noise level is learned
-{
-  const slide = pan[0];
-  const mv = slide.step.map((s, i) => (s === 'move' && slide.sec[i] === 'slow' ? i : -1)).filter((i) => i >= 0).slice(0, 2500);
-  let det = 0, ok = 0, n = 0, thrMax = 0;
   for (const rec of clicks) {
-    const shift = slide.samples[mv[mv.length - 1]].t + 0.001 - rec.samples[0].t;
-    const lines = [...mv.map((i) => slide.lines[i])];
-    const shifted = rec.samples.map((s, i) => ({ ...s, t: s.t + shift, line: i }));
-    for (const s of shifted) lines.push([s.t.toFixed(4), rec.samples[s.line].ax, rec.samples[s.line].ay, rec.samples[s.line].az, rec.samples[s.line].gx, rec.samples[s.line].gy, rec.samples[s.line].gz].join(','));
-    const live = replayLive(lines);
-    thrMax = Math.max(thrMax, live.engine.det!.threshold());
-    const s = score(live.events, windowsOf(rec), shift);
-    det += s.det; ok += s.ok; n += s.n;
+    const wins = windowsOf(rec);
+    const live = score(replayLive(M, rec.lines).events, wins), dir = score(direct(M, rec.samples), wins);
+    check(`${tag} 2 accuracy (${rec.name.slice(0, 14)})`, live.det === dir.det && live.ok === dir.ok,
+      `live ${live.det}/${live.n} detected, ${live.ok} right side | offline ${dir.det}/${dir.n}, ${dir.ok}`);
   }
-  check('4 moving hand at start', det >= 0.9 * n && ok >= 0.9 * det && thrMax < 0.15, `${det}/${n} detected, ${ok} right side, final threshold ${thrMax.toFixed(3)} g`);
-}
 
-// 5: sensitivity only moves thresholds
-{
-  const rec = clicks[1];
-  const e1 = direct(rec.samples, 1), eLo = direct(rec.samples, 0.5), eHi = direct(rec.samples, 2);
-  const ref = (list: ClickEvent[]) => e1.filter((a) => list.some((b) => Math.abs(b.t - a.t) < 0.002));
-  const sameSide = (list: ClickEvent[]) => e1.filter((a) => { const b = list.find((x) => Math.abs(x.t - a.t) < 0.002); return b && b.side === a.side; }).length;
-  const det = new ClickDetector({ sampleRateHz: 1000, sensitivity: 1 });
-  for (const s of rec.samples.slice(0, 4000)) det.step(s);
-  const t1 = det.threshold(); det.sensitivity = 2; const t2 = det.threshold(); det.sensitivity = 0.5; const t05 = det.threshold();
-  check('5 sensitivity direction', t2 < t1 && t1 < t05 && Math.abs(t1 / t2 - 2) < 0.01, `threshold ${t05.toFixed(3)} g at 0.5x, ${t1.toFixed(3)} at 1x, ${t2.toFixed(3)} at 2x`);
-  check('5 sensitivity keeps the side', sameSide(eHi) === ref(eHi).length && sameSide(eLo) === ref(eLo).length,
-    `of ${e1.length} taps at 1x: ${ref(eHi).length} also at 2x (${sameSide(eHi)} same side), ${ref(eLo).length} also at 0.5x (${sameSide(eLo)} same side)`);
-}
+  // 3: lost lines
+  {
+    let det = 0, ok = 0, n = 0, lost = 0, clean = 0;
+    for (const rec of clicks) {
+      clean += score(replayLive(M, rec.lines).events, windowsOf(rec)).det;
+      const live = replayLive(M, rec.lines, { drop: 0.002 });
+      lost += live.parser.badLines;
+      const s = score(live.events, windowsOf(rec));
+      det += s.det; ok += s.ok; n += s.n;
+    }
+    check(`${tag} 3 lost lines (0.2 %)`, det >= clean - 3 && ok >= 0.9 * det, `${det}/${n} detected (${clean} without loss), ${ok} right side, ${lost} lines the parser dropped`);
+  }
 
-// 6: teaching from take 1's first taps (a still hand and a moving hand from the panning take), tested on take 2
-{
-  const rec = clicks[0], wins = windowsOf(rec);
-  const det = new ClickDetector({ sampleRateHz: 1000, emitRejected: true, sensitivity: 2 });
-  const evs: ClickEvent[] = [];
-  for (const s of rec.samples) { const e = det.step(s); if (e) evs.push(e); }
-  const pick = (label: Side): { side: Side; ev: ClickEvent }[] => wins.filter((w) => w.label === label).slice(0, 5)
-    .map((w) => ({ side: label, ev: evs.filter((e) => e.t >= w.t0 && e.t <= w.t1).reduce((a, e) => (e.peakG > a.peakG ? e : a)) }));
-  const negDet = new ClickDetector({ sampleRateHz: 1000, emitRejected: true, sensitivity: 2 });
-  const negs: ClickEvent[] = [];
-  for (const s of pan[1].samples.slice(0, 30000)) { const e = negDet.step(s); if (e) negs.push(e); }
-  const { profile, summary } = buildProfile(CLICK_MODEL, { taps: [...pick('L'), ...pick('R')], negatives: negs });
-  const parsed = parseProfile(JSON.parse(JSON.stringify(profile)), CLICK_MODEL);
-  const test = windowsOf(clicks[1]);
-  const base = score(direct(clicks[1].samples), test), taught = score(direct(clicks[1].samples, 1, parsed), test);
-  const panBase = direct(pan[1].samples).length, panTaught = direct(pan[1].samples, 1, parsed).length;
-  check('6 teach', parsed !== null && taught.det >= base.det - 1 && taught.ok >= base.ok - 1,
-    `profile ${parsed ? 'round-trips' : 'REJECTED'}; shift ${summary.gateShift.toFixed(2)}, amp floor ${summary.ampMinG.toFixed(3)} g, mean peaks L ${summary.peakL?.toFixed(2)} R ${summary.peakR?.toFixed(2)} g; take 2: default ${base.det}/${base.n} det, ${base.ok} side; taught ${taught.det}/${taught.n} det, ${taught.ok} side; panning events ${panBase} -> ${panTaught}`);
+  // 4: moving hand while the noise level is learned
+  {
+    const slide = pan[0];
+    const mv = slide.step.map((s, i) => (s === 'move' && slide.sec[i] === 'slow' ? i : -1)).filter((i) => i >= 0).slice(0, 2500);
+    let det = 0, ok = 0, n = 0, thrMax = 0;
+    for (const rec of clicks) {
+      const shift = slide.samples[mv[mv.length - 1]].t + 0.001 - rec.samples[0].t;
+      const lines = [...mv.map((i) => slide.lines[i])];
+      const shifted = rec.samples.map((s, i) => ({ ...s, t: s.t + shift, line: i }));
+      for (const s of shifted) lines.push([s.t.toFixed(4), rec.samples[s.line].ax, rec.samples[s.line].ay, rec.samples[s.line].az, rec.samples[s.line].gx, rec.samples[s.line].gy, rec.samples[s.line].gz].join(','));
+      const live = replayLive(M, lines);
+      thrMax = Math.max(thrMax, live.engine.det!.threshold());
+      const s = score(live.events, windowsOf(rec), shift);
+      det += s.det; ok += s.ok; n += s.n;
+    }
+    check(`${tag} 4 moving hand at start`, det >= 0.9 * n && ok >= 0.9 * det && thrMax < 0.15, `${det}/${n} detected, ${ok} right side, final threshold ${thrMax.toFixed(3)} g`);
+  }
+
+  // 5: sensitivity only moves thresholds
+  {
+    const rec = clicks[1];
+    const e1 = direct(M, rec.samples, 1), eLo = direct(M, rec.samples, 0.5), eHi = direct(M, rec.samples, 2);
+    const ref = (list: ClickEvent[]) => e1.filter((a) => list.some((b) => Math.abs(b.t - a.t) < 0.002));
+    const sameSide = (list: ClickEvent[]) => e1.filter((a) => { const b = list.find((x) => Math.abs(x.t - a.t) < 0.002); return b && b.side === a.side; }).length;
+    const det = new ClickDetector({ sampleRateHz: 1000, sensitivity: 1, model: M });
+    for (const s of rec.samples.slice(0, 4000)) det.step(s);
+    const t1 = det.threshold(); det.sensitivity = 2; const t2 = det.threshold(); det.sensitivity = 0.5; const t05 = det.threshold();
+    check(`${tag} 5 sensitivity direction`, t2 < t1 && t1 < t05 && Math.abs(t1 / t2 - 2) < 0.01, `threshold ${t05.toFixed(3)} g at 0.5x, ${t1.toFixed(3)} at 1x, ${t2.toFixed(3)} at 2x`);
+    check(`${tag} 5 sensitivity keeps the side`, sameSide(eHi) === ref(eHi).length && sameSide(eLo) === ref(eLo).length,
+      `of ${e1.length} taps at 1x: ${ref(eHi).length} also at 2x (${sameSide(eHi)} same side), ${ref(eLo).length} also at 0.5x (${sameSide(eLo)} same side)`);
+  }
+
+  // 6: teaching from take 1's first taps (a still hand and a moving hand from the panning take), tested on take 2
+  {
+    const rec = clicks[0], wins = windowsOf(rec);
+    const det = new ClickDetector({ sampleRateHz: 1000, emitRejected: true, sensitivity: 2, model: M });
+    const evs: ClickEvent[] = [];
+    for (const s of rec.samples) { const e = det.step(s); if (e) evs.push(e); }
+    const pick = (label: Side): { side: Side; ev: ClickEvent }[] => wins.filter((w) => w.label === label).slice(0, 5)
+      .map((w) => ({ side: label, ev: evs.filter((e) => e.t >= w.t0 && e.t <= w.t1).reduce((a, e) => (e.peakG > a.peakG ? e : a)) }));
+    const negDet = new ClickDetector({ sampleRateHz: 1000, emitRejected: true, sensitivity: 2, model: M });
+    const negs: ClickEvent[] = [];
+    for (const s of pan[1].samples.slice(0, 30000)) { const e = negDet.step(s); if (e) negs.push(e); }
+    const { profile, summary } = buildProfile(M, { taps: [...pick('L'), ...pick('R')], negatives: negs });
+    const parsed = parseProfile(JSON.parse(JSON.stringify(profile)), M);
+    const test = windowsOf(clicks[1]);
+    const base = score(direct(M, clicks[1].samples), test), taught = score(direct(M, clicks[1].samples, 1, parsed), test);
+    const panBase = direct(M, pan[1].samples).length, panTaught = direct(M, pan[1].samples, 1, parsed).length;
+    const nf = M.side.features.length;
+    check(`${tag} 6 teach profile fields`, parsed !== null && (M.side.ref ? parsed.ref?.length === nf : parsed.ref === undefined) && parsed.muL?.length === nf && parsed.muR?.length === nf,
+      `ref ${profile.ref?.map((v) => v.toFixed(2)).join(', ')} (model fallback ${M.side.ref?.map((v) => v.toFixed(2)).join(', ')})`);
+    check(`${tag} 6 teach`, parsed !== null && taught.det >= base.det - 1 && taught.ok >= base.ok - 1,
+      `profile ${parsed ? 'round-trips' : 'REJECTED'}; shift ${summary.gateShift.toFixed(2)}, amp floor ${summary.ampMinG.toFixed(3)} g, mean peaks L ${summary.peakL?.toFixed(2)} R ${summary.peakR?.toFixed(2)} g; take 2: default ${base.det}/${base.n} det, ${base.ok} side; taught ${taught.det}/${taught.n} det, ${taught.ok} side; panning events ${panBase} -> ${panTaught}`);
+  }
+
+  // 7: old profile without ref; tilt features on every candidate
+  {
+    const old = { muL: [-1, 0.2], muR: [-2, 0.2], gateShift: -0.5, ampMinG: 0.04 };   // saved before ref existed
+    const parsed = parseProfile(JSON.parse(JSON.stringify(old)), M);
+    const bad = parseProfile({ ...old, ref: [1] }, M);
+    const wins = windowsOf(clicks[1]);
+    const base = score(direct(M, clicks[1].samples), wins), withOld = score(direct(M, clicks[1].samples, 1, parsed), wins);
+    check(`${tag} 7 old profile`, parsed !== null && parsed.ref === undefined && (M.side.ref ? parsed.muL === undefined : parsed.muL?.length === 2) && parsed.gateShift === -0.5 && bad === null && withOld.det >= base.det - 2 && withOld.ok >= base.ok - 2,
+      `loads as ${M.side.ref ? 'gate shift + amplitude floor only' : 'full centres (absolute model)'}; take 2: default ${base.det}/${base.n} det ${base.ok} side, with it ${withOld.det}/${withOld.n} det ${withOld.ok} side; wrong-length ref ${bad === null ? 'rejected' : 'ACCEPTED'}`);
+    const det = new ClickDetector({ sampleRateHz: 1000, model: null });
+    let n = 0, finite = 0;
+    for (const s of clicks[1].samples) {
+      const e = det.step(s);
+      if (e) { n++; if (M.tap.features.every((f) => Number.isFinite(e.features[f]))) finite++; }
+    }
+    check(`${tag} 7 gate features finite`, n > 0 && finite === n, `${finite}/${n} candidates have all ${M.tap.features.length} gate features finite`);
+  }
+
+  // 8: the original model reproduces the Nov 27 code
+  if (info.id === 'original') {
+    const gold = [
+      { n: 42, sides: 'LLLLLLLLRLLLRRRRRRRRRLLLRRLRLRRRRRLLRRRLLR', tSum: 90447.2840 },
+      { n: 45, sides: 'LLLRLLLLLLRRRRRRRRRRRLLRRRRLLLRRRLRRLLRRLRRRR', tSum: 116442.4340 },
+    ];
+    clicks.forEach((rec, k) => {
+      const ev = direct(M, rec.samples), g = gold[k];
+      const tSum = ev.reduce((a, e) => a + e.t, 0);
+      check(`${tag} 8 matches the Nov 27 code (${rec.name.slice(0, 14)})`, ev.length === g.n && ev.map((e) => e.side).join('') === g.sides && Math.abs(tSum - g.tSum) < 1e-3,
+        `${ev.length} events (${g.n} then), fingers ${ev.map((e) => e.side).join('') === g.sides ? 'identical' : 'DIFFERENT'}, sum of times ${tSum.toFixed(4)} (${g.tSum.toFixed(4)} then)`);
+    });
+  }
+
+  // 10: the full pipeline
+  for (const rec of [...clicks, ...pan]) {
+    const dir = direct(M, rec.samples);
+    const pl = viaPipeline(M, rec.samples);
+    const after = dir.filter((e) => e.t + 0.15 > pl.calibEnd + 0.001);
+    const same = pl.events.length === after.length && pl.events.every((e, i) => Math.abs(e.t - after[i].t) < 1e-6 && e.side === after[i].side);
+    check(`${tag} 10 pipeline == detector (${rec.name.slice(0, 14)})`, same, `${pl.events.length} pipeline clicks, ${after.length} detector events after the pipeline's calibration, ${dir.length} in all`);
+  }
+  for (const rec of clicks) {
+    const wins = windowsOf(rec), dir = score(direct(M, rec.samples), wins), pl = score(viaPipeline(M, rec.samples).events, wins);
+    check(`${tag} 10 pipeline accuracy (${rec.name.slice(0, 14)})`, pl.det === dir.det && pl.ok === dir.ok, `pipeline ${pl.det}/${pl.n} detected, ${pl.ok} right side | detector ${dir.det}/${dir.n}, ${dir.ok}`);
+  }
+
+  for (const rec of clicks) {
+    const on = viaPipeline(M, rec.samples), off = viaPipeline(M, rec.samples, null, false);
+    check(`${tag} 10 clicks do not move the cursor (${rec.name.slice(0, 14)})`, on.clickN > 0 && on.pathPx <= off.pathPx * 1.02 && on.frozenN > 0,
+      `cursor path ${on.pathPx.toFixed(0)} px with clicks on (${on.clickN} clicks, frozen ${(on.frozenN / 1000).toFixed(1)} s), ${off.pathPx.toFixed(0)} px with clicks off`);
+  }
+
+  // 9: a profile only loads for the kind of model it was taught on
+  {
+    const rel = { muL: [-1, 0.2], muR: [-2, 0.2], ref: [-1.5, 0.2], gateShift: 0, ampMinG: 0.05 };
+    const p = parseProfile(JSON.parse(JSON.stringify(rel)), M);
+    check(`${tag} 9 profile kind`, M.side.ref ? p?.ref?.length === 2 : p === null, `a profile with a typical tap ${p ? 'loads' : 'is refused'} (${M.side.ref ? 'relative' : 'absolute'} model)`);
+  }
+
+  // table: the numbers per take (detected, finger accuracy, events in the non-click windows of v2)
+  {
+    const f2 = ['clicks2_take01_2026-11-27_18-53-10.csv', 'clicks2_take01_2026-11-28_12-18-03.csv'];
+    for (const viaPipe of [false, true]) {
+    const rows: string[] = [];
+    for (const rec of [...f2.map(load), clicks[1]]) {
+      const ev = (viaPipe ? viaPipeline(M, rec.samples).events : direct(M, rec.samples)), wins = windowsOf(rec), sc = score(ev, wins);
+      let negN = 0, negEv = 0;
+      let open = -1;
+      const flush = (i: number): void => {
+        if (open < 0) return;
+        negN++;
+        const t0 = rec.samples[open].t - 0.05, t1 = rec.samples[i - 1].t + 1.0;
+        negEv += ev.filter((e) => e.t >= t0 && e.t <= t1).length;
+        open = -1;
+      };
+      for (let i = 0; i < rec.samples.length; i++) {
+        const isNeg = rec.step[i] === 'neg' || (rec.step[i] === 'still' && rec.sec[i] === 'rest');
+        if (!isNeg) { flush(i); continue; }
+        if (open >= 0 && rec.move[i] !== rec.move[i - 1]) flush(i);
+        if (open < 0) open = i;
+      }
+      flush(rec.samples.length);
+      rows.push(`${rec.name.slice(0, 25)}: ${sc.det}/${sc.n} detected, side ${sc.det ? ((100 * sc.ok) / sc.det).toFixed(1) : '-'} %${negN ? `, ${negEv} events in ${negN} non-click windows` : ''}`);
+    }
+    console.log(`  ${tag} ${viaPipe ? 'numbers, whole mouse pipeline' : 'numbers'}  ${rows.join('  |  ')}`);
+    }
+  }
 }
 
 console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed');

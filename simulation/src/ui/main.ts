@@ -1,6 +1,8 @@
 import './style.css';
 import { addInfo, initInfo } from './info.ts';
 import { APP_PIPELINE_CONFIG, DEFAULT_PIPELINE_CONFIG, PIPELINE_STEPS } from '../../../algorithms/config.ts';
+import type { ClickSource } from '../../../algorithms/config.ts';
+import type { ClickModel } from '../../../algorithms/clicks/detector.ts';
 import type { FusionMode, MotionModel, PipelineConfig, StepKey, ClassifierKind } from '../../../algorithms/config.ts';
 import type { StrokePhase } from '../../../algorithms/motion/stroke.ts';
 import type { Finger, LabeledFeatures } from '../../../algorithms/taps/classifier.ts';
@@ -38,9 +40,9 @@ import type { AccelFace } from '../../../algorithms/calibration/accel-six-face.t
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 // The app starts with the accelerometer-only Kalman mode (no gyro for cursor motion) and the
 // stroke tracker; the headless checks in scripts/verify.ts keep the Madgwick + integrate default.
-// Taps (detection and the click freeze) start switched off while the motion is being worked on:
-// a fast flick, or just sliding vibration, sets off the tap detector, and the freeze then
-// swallows the movement. The sliding detector (4c) is on. See APP_PIPELINE_CONFIG.
+// Mouse clicks are on, from the click model picked in the Click tester (clickSource 'model'); the old threshold
+// trigger (which a flick or sliding vibration could set off, and whose freeze then swallowed the movement) is the
+// 'legacy' source, still used by the simulator. The sliding detector (4c) is on. See APP_PIPELINE_CONFIG.
 const session = new Session(cloneSimConfig(DEFAULT_SIM_CONFIG), { ...APP_PIPELINE_CONFIG });
 const S = (): SimConfig => session.sim.cfg;
 const STROKE_PHASE_TEXT: Record<StrokePhase, string> = { idle: 'at rest', speedup: 'stroke: speeding up', slowdown: 'stroke: slowing down', settle: 'stroke over' };
@@ -100,12 +102,38 @@ let replay: { data: ReplayData; idx: number; playing: boolean; tracker: TapTrack
 // measured from the first readings; the pipeline only starts after that.
 const link = new SerialImuLink();
 const clickTest = new ClickTester(); // Live IMU card's "Click tester" (src/ui/clicktest.ts)
+// The tester's Model select and Teach profile drive the mouse's clicks too: the pipeline gets them as they change.
+let mouseClickModel: ClickModel | null = null;
+clickTest.onChoice = (model, profile) => {
+  if (model !== mouseClickModel) { mouseClickModel = model; session.pipe.setClickModel(model, profile); } // new detector, motion untouched
+  else session.pipe.setClickProfile(profile);
+};
+clickTest.pushChoice();
+
+// Click source: the user's choice is on the Pipeline steps card. The simulator's made-up taps only mean something to
+// the legacy detector, so the simulator always runs legacy; live and replayed recordings use the choice.
+let clickSourceChoice: ClickSource = APP_PIPELINE_CONFIG.clickSource;
+// Clicks on/off and the click freeze are remembered per input: real input starts with clicks on, the simulator
+// with them off (as before: its vibration preset can set off the legacy trigger, and the freeze would swallow motion).
+const clickFlags = {
+  sim: { enableTaps: false, enableClickFreeze: false },
+  real: { enableTaps: APP_PIPELINE_CONFIG.enableTaps, enableClickFreeze: APP_PIPELINE_CONFIG.enableClickFreeze },
+};
+function syncClickSource(): void {
+  const eff: ClickSource = source === 'sim' ? 'legacy' : clickSourceChoice;
+  P().clickSource = eff;
+  Object.assign(P(), source === 'sim' ? clickFlags.sim : clickFlags.real);
+  PIPELINE_STEPS.forEach((st, i) => { if (st.key === 'enableTaps' || st.key === 'enableClickFreeze') { const cb = stepChecks[i]; if (cb) cb.checked = P()[st.key]; } });
+  // legacy-only controls (tap threshold, classifier training) are hidden while the click model is the source
+  document.querySelectorAll('.legacy-only').forEach(e => e.classList.toggle('hidden', eff === 'model'));
+  document.querySelectorAll('.model-only').forEach(e => e.classList.toggle('hidden', eff !== 'model'));
+}
 let live: { tracker: TapTracker; dts: number[]; prevT: number | null; rateHz: number; n: number; lastT: number } | null = null;
 
 /** Pipeline settings for simulated runs (A/B, auto-train): always at the simulator's rate. */
 /** The real-board accelerometer correction applies to live input only: headless runs always use the defaults. */
 const noAccelCal = (c: PipelineConfig): PipelineConfig => ({ ...c, accelBias: DEFAULT_PIPELINE_CONFIG.accelBias, accelScale: DEFAULT_PIPELINE_CONFIG.accelScale });
-const simPipeCfg = (): PipelineConfig => noAccelCal({ ...P(), sampleRateHz: S().sampleRateHz });
+const simPipeCfg = (): PipelineConfig => noAccelCal({ ...P(), clickSource: 'legacy', sampleRateHz: S().sampleRateHz });
 
 const isPrecisionTest = () => test?.kind === 'target';
 const debugOn = () => $<HTMLInputElement>('chkDebug').checked && !isPrecisionTest();
@@ -169,7 +197,7 @@ function injectTap(f: Finger): void {
   if (test && test.kind !== 'target') return;
   if (session.pipe.out.phase !== 'running') { setStatusHint('Wait for calibration to finish before tapping.'); return; }
   // with tap detection off, don't put tap jolts into the simulated signal either
-  if (!P().enableTaps) { setStatusHint('Taps are switched off. Tick "9. Tap detection" under Pipeline steps to use them.'); return; }
+  if (!P().enableTaps) { setStatusHint('Taps are switched off. Tick "9. Click detection" under Pipeline steps to use them.'); return; }
   session.injectTap(f);
   plotBuf.event({ t: clock, kind: 'inject', finger: f });
 }
@@ -398,6 +426,7 @@ for (const st of PIPELINE_STEPS) {
   cb.checked = P()[st.key];
   cb.addEventListener('change', () => {
     (P()[st.key] as boolean) = cb.checked;
+    if (st.key === 'enableTaps' || st.key === 'enableClickFreeze') clickFlags[source === 'sim' ? 'sim' : 'real'][st.key] = cb.checked;
     if (st.key === 'enableCalibration') recalibrate();
   });
   lab.append(document.createTextNode(st.label), cb);
@@ -434,7 +463,15 @@ for (const st of PIPELINE_STEPS) {
   cb3.addEventListener('change', () => { P().biasTracking = cb3.checked; });
   lab3.append(document.createTextNode('Gyro bias tracking'), cb3);
   addInfo(lab3, 'biasTracking');
-  toggleHost.append(lab, labM, lab2, lab3);
+  const labC = document.createElement('label');
+  const selC = document.createElement('select');
+  selC.innerHTML = '<option value="model">Click model (set in Click tester)</option><option value="legacy">Legacy (threshold + classifier)</option>';
+  selC.id = 'clickSource';
+  selC.value = clickSourceChoice;
+  selC.addEventListener('change', () => { clickSourceChoice = selC.value as ClickSource; syncClickSource(); });
+  labC.append(document.createTextNode('Click source'), selC);
+  addInfo(labC, 'clickSource');
+  toggleHost.append(lab, labM, labC, lab2, lab3);
 }
 
 const pipeBounds: Bound[] = buildPipelineSliders($('pipeSliders'), P, () => {});
@@ -442,6 +479,7 @@ let simBounds: Bound[] = buildSimSliders($('simSliders'), S, () => { showOffsets
 let tapsChanged = false;
 const tapBounds: Bound[] = buildTapSliders($('tapSliders'), S, () => { tapsChanged = true; dirty.clf = true; });
 void pipeBounds; void tapBounds;
+syncClickSource();
 
 $<HTMLSelectElement>('preset').addEventListener('change', e => {
   const name = (e.target as HTMLSelectElement).value as PresetName;
@@ -729,6 +767,7 @@ function startReplay(): void {
   stopTest(false);
   if (document.pointerLockElement === desk) document.exitPointerLock();
   source = 'replay';
+  syncClickSource();
   applyAccelCal(false);
   P().sampleRateHz = replay.data.rateHz;
   session.pipe.reset();
@@ -771,6 +810,7 @@ function exitReplay(): void {
   if (source !== 'replay') return;
   if (replay) replay.playing = false;
   source = 'sim';
+  syncClickSource();
   applyAccelCal(false);
   P().sampleRateHz = 1000;
   $('rpPlay').textContent = 'Play';
@@ -813,7 +853,7 @@ function cursorBehaviour(d: ReplayData, cfg: PipelineConfig) {
 $('rpCompare').addEventListener('click', () => {
   if (!replay) return;
   const d = replay.data;
-  const rows = COMPARE_MODES.map(([m, mm, label]) => ({ label, ...cursorBehaviour(d, noAccelCal({ ...P(), fusionMode: m, motionModel: mm, sampleRateHz: d.rateHz })) }));
+  const rows = COMPARE_MODES.map(([m, mm, label]) => ({ label, ...cursorBehaviour(d, noAccelCal({ ...P(), fusionMode: m, motionModel: mm, enableTaps: false, sampleRateHz: d.rateHz })) }));
   $('rpCompareOut').innerHTML = `<table><tr><th>cursor mode</th><th>still</th><th>at screen edge</th><th>cursor path</th><th>start→end</th><th>top speed</th></tr>` +
     rows.map(r => `<tr><td>${r.label}</td><td>${fmtNum(r.stillPct, '%')}</td><td>${r.edgeS.toFixed(1)} s</td><td>${r.pathPx.toFixed(0)} px</td><td>${r.netPx.toFixed(0)} px</td><td>${fmtNum(r.maxCms, 'cm/s')}</td></tr>`).join('') +
     `</table><p class="hint"><b>At screen edge</b>: time the cursor was pinned to an edge. <b>Start→end</b>: if the recording ends with your hand back where it started, this should be small. <b>Top speed</b>: the highest estimated hand speed; tens of cm/s is normal, metres per second means it ran away.</p>`;
@@ -821,7 +861,7 @@ $('rpCompare').addEventListener('click', () => {
 $('rpTrain').addEventListener('click', () => {
   if (!replay) return;
   const d = replay.data;
-  const pipe = new Pipeline(noAccelCal({ ...P(), sampleRateHz: d.rateHz, screenW: 1e6, screenH: 1e6, enableTaps: true }));
+  const pipe = new Pipeline(noAccelCal({ ...P(), sampleRateHz: d.rateHz, screenW: 1e6, screenH: 1e6, enableTaps: true, clickSource: 'legacy' })); // trains the legacy classifier
   const tr = new TapTracker();
   let next = 0;
   d.samples.forEach((s, i) => {
@@ -868,6 +908,7 @@ async function startLive(port?: WebSerialPort): Promise<void> {
   exitReplay();
   if (document.pointerLockElement === desk) document.exitPointerLock();
   source = 'live';
+  syncClickSource();
   applyAccelCal(true);
   live = { tracker: new TapTracker(), dts: [], prevT: null, rateHz: 0, n: 0, lastT: 0 };
   live.tracker.onRecord = r => onTapRecord(r, live?.lastT ?? 0);
@@ -921,6 +962,7 @@ function leaveLive(): void {
   if (source !== 'live') return;
   accelCal = null; accelWinN = 0;
   source = 'sim';
+  syncClickSource();
   live = null;
   applyAccelCal(false);
   P().sampleRateHz = S().sampleRateHz;

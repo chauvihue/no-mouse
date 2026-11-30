@@ -91,12 +91,14 @@ export function buildPipelineSliders(host: HTMLElement, P: () => PipelineConfig,
   add('gainK', 'Gain k', 0, 10000, 100, f0('px/m'));
   add('gainV0', 'Gain v0', 0.5, 30, 0.5, f1('cm/s'), undefined, 100);
   add('gainLinear', 'Linear gain (curve off)', 500, 10000, 100, f0('px/m'));
-  host.appendChild(heading('8–9 · Click freeze & tap detection'));
+  host.appendChild(heading('8–9 · Click freeze & clicks (tap sliders: legacy source only)'));
   add('freezePreMs', 'Freeze: roll back', 0, 60, 1, f0('ms'));
   add('freezePostMs', 'Freeze: hold after', 0, 250, 5, f0('ms'));
+  const legacyFrom = b.length;
   add('tapThresholdG', 'Tap threshold', 0.05, 1.5, 0.01, f2('g'));
   add('tapHighpassHz', 'Tap high-pass', 5, 100, 1, f0('Hz'));
   add('tapWindowMs', 'Tap feature window', 15, 80, 1, f0('ms'));
+  for (const s of b.slice(legacyFrom)) s.el.classList.add('legacy-only'); // only the legacy click source uses these
   return b;
 }
 

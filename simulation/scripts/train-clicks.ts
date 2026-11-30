@@ -1,8 +1,16 @@
-// Trains the click models (tap-or-not gate and index-or-pinky classifier) and writes algorithms/clicks/model.ts.
+// Trains a click model (tap-or-not gate and index-or-pinky classifier) and writes it to
+// algorithms/clicks/models/<name>.ts (the models the click tester can pick, see models/index.ts).
 //
-// Run:  npm run train:clicks                              (every clicks*/panning* recording in ../data)
-//       npm run train:clicks -- file1.csv file2.csv ...   (explicit list)
-//       add --dry to print the numbers without rewriting model.ts
+// Run:  npm run train:clicks                        "Tilt + typical tap": 9 gate features, relative side -> models/tilt-ref.ts
+//       npm run train:clicks -- --name=tilt --side=absolute
+//                                                   "Tilt check": 9 gate features, absolute side -> models/tilt.ts
+//       npm run train:clicks -- file1.csv file2.csv ...   (explicit list instead of every clicks*/panning* recording in ../data)
+//       --dry                    print the numbers without writing a file
+//       --name=<id>              model id = file name (default tilt-ref; "original" is frozen and refused)
+//       --out=<file>             write there instead of models/<name>.ts
+//       --side=relative|absolute side decision relative to the session's typical tap (default) or absolute
+//       --side-features=a,b      side features (default lpk,lfshare);  --tap=a,b,...  gate features
+// The "Original" model (models/original.ts) is the 27 Nov model and is not regenerated.
 //
 // Recordings (told apart by file name):
 //   clicks_*.csv    guided "clicks v1": labelled taps (guide_click L/R); everything else is unlabelled.
@@ -17,8 +25,10 @@
 // in a negative window or in a panning take are negatives; the rest (pauses of v1 takes) are
 // unlabelled, since a late tap can land there, and are only reported.
 //
-// Then: tap gate = logistic regression tap vs negative (TAP_FEATURES), threshold at the TAP_QUANTILE
-// of the training taps' scores; side = linear discriminant on (lpk, lhw). Evaluation is leave-one-group-
+// Then: tap gate = logistic regression tap vs negative (TAP_FEATURES, incl. the tilt features), threshold at
+// the TAP_QUANTILE of the training taps' scores; side = linear discriminant on (lpk, lfshare), with --side=relative
+// taken relative to each recording's typical tap (the median over its firm taps, both fingers; the
+// average of those medians is stored as the model's fallback typical tap `ref`), with --side=absolute as they are. Evaluation is leave-one-group-
 // out: each clicks recording is a group, panning recordings are spread over the groups; the models are
 // fitted on the other groups and the real gated detector is run on the held-out one.
 
@@ -29,17 +39,25 @@ import { ClickDetector } from '../../algorithms/clicks/detector.ts';
 import type { ClickEvent, ClickModel, ImuReading, Side } from '../../algorithms/clicks/detector.ts';
 
 const DATA_DIR = fileURLToPath(new URL('../../data/', import.meta.url));
-const MODEL_FILE = fileURLToPath(new URL('../../algorithms/clicks/model.ts', import.meta.url));
 const args = process.argv.slice(2);
+const argVal = (k: string): string | undefined => args.find((a) => a.startsWith(`--${k}=`))?.slice(k.length + 3);
+const NAME = argVal('name') ?? 'tilt-ref';
+if (!/^[a-z][a-z0-9-]*$/.test(NAME)) throw new Error(`bad --name "${NAME}"`);
+if (NAME === 'original') throw new Error('the original model is frozen (algorithms/clicks/models/original.ts) and is not regenerated');
+const MODEL_FILE = argVal('out') ?? fileURLToPath(new URL(`../../algorithms/clicks/models/${NAME}.ts`, import.meta.url));
+const CONST_NAME = `${NAME.toUpperCase().replace(/-/g, '_')}_MODEL`;
+const SIDE_MODE = argVal('side') ?? 'relative';
+if (SIDE_MODE !== 'relative' && SIDE_MODE !== 'absolute') throw new Error('--side must be relative or absolute');
+const RELATIVE = SIDE_MODE === 'relative';
 const DRY = args.includes('--dry');
 const cliFiles = args.filter((a) => !a.startsWith('-'));
 
 const tapArg = args.find((a) => a.startsWith('--tap='));
-const TAP_FEATURES = tapArg ? tapArg.slice(6).split(',') : ['lratio', 'lhw', 'lpost150', 'prelf1s', 'lpre1s', 'lpk'];
-const sideArg = args.find((a) => a.startsWith('--side='));
+const TAP_FEATURES = tapArg ? tapArg.slice(6).split(',') : ['lratio', 'lhw', 'lpost150', 'prelf1s', 'lpre1s', 'lpk', 'gAngPre', 'gAngPost', 'prelf'];
+const sideArg = args.find((a) => a.startsWith('--side-features='));
 const skipArg = args.find((a) => a.startsWith('--skip-neg='));
 const SKIP_NEG = new Set(skipArg ? skipArg.slice(11).split(',') : []);   // v2 non-click sections left out of training
-const SIDE_FEATURES = sideArg ? sideArg.slice(7).split(',') : ['lpk', 'lfshare'];
+const SIDE_FEATURES = sideArg ? sideArg.slice(16).split(',') : ['lpk', 'lfshare'];
 const qArg = args.find((a) => a.startsWith('--q='));
 const TAP_QUANTILE = qArg ? Number(qArg.slice(4)) : 0.06;   // share of the training taps the gate may refuse
 const NEG_WEIGHT_CAP = 10;   // positive-class weight in the logistic fit is min(this, #neg / #pos)
@@ -126,13 +144,13 @@ function loadRec(path: string): Rec {
 
 // ---------- candidates ----------
 type Cls = 'tap' | 'extra' | 'neg' | 'unl';
-interface Cand { ev: ClickEvent; cls: Cls; label: Side | ''; soft: boolean; section: string; ord: number }
+interface Cand { rec: number; ev: ClickEvent; cls: Cls; label: Side | ''; soft: boolean; section: string; ord: number }
 
-function candidatesOf(rec: Rec): Cand[] {
+function candidatesOf(rec: Rec, recIdx: number): Cand[] {
   const det = new ClickDetector({ sampleRateHz: rec.fs, model: null });
   const evs: ClickEvent[] = [];
   for (const s of rec.samples) { const e = det.step(s); if (e) evs.push(e); }
-  const out: Cand[] = evs.map((ev) => ({ ev, cls: rec.kind === 'panning' ? 'neg' : 'unl', label: '', soft: false, section: '', ord: -1 }));
+  const out: Cand[] = evs.map((ev) => ({ rec: recIdx, ev, cls: rec.kind === 'panning' ? 'neg' : 'unl', label: '', soft: false, section: '', ord: -1 }));
   for (const w of rec.negs) for (const c of out) if (c.ev.t >= w.t0 && c.ev.t <= w.t1) { c.cls = 'neg'; c.section = w.section; c.ord = w.ord; }
   for (const w of rec.clicks) {
     const inWin = out.filter((c) => c.ev.t >= w.t0 && c.ev.t <= w.t1);
@@ -186,22 +204,34 @@ function fitTap(taps: Cand[], negs: Cand[]): ClickModel['tap'] {
   return { features: feats, mean: mu, std: sg, weights: w, bias: b, threshold };
 }
 
+const median = (v: number[]): number => {
+  const s = [...v].sort((x, y) => x - y);
+  return s.length % 2 ? s[s.length >> 1] : 0.5 * (s[s.length / 2 - 1] + s[s.length / 2]);
+};
+
 function fitSide(taps: Cand[]): ClickModel['side'] {
   const feats = SIDE_FEATURES, k = feats.length;
+  // typical tap of each recording: median over its firm taps (soft ones left out: Teach hears normal taps, so
+  // this matches it), both fingers; the stored fallback is the average of these
+  const recIds = [...new Set(taps.map((c) => c.rec))];
+  const med = new Map<number, number[]>();
+  for (const r of recIds) med.set(r, feats.map((f) => (RELATIVE ? median(taps.filter((c) => c.rec === r && !c.soft).map((c) => c.ev.features[f])) : 0)));
+  const ref = feats.map((_, q) => mean(recIds.map((r) => med.get(r)![q])));
+  const x = (c: Cand, f: string, q: number): number => c.ev.features[f] - med.get(c.rec)![q];
   const L = taps.filter((c) => c.label === 'L'), R = taps.filter((c) => c.label === 'R');
-  const muL = feats.map((f) => mean(L.map((c) => c.ev.features[f])));
-  const muR = feats.map((f) => mean(R.map((c) => c.ev.features[f])));
+  const muL = feats.map((f, q) => mean(L.map((c) => x(c, f, q))));
+  const muR = feats.map((f, q) => mean(R.map((c) => x(c, f, q))));
   const cov = new Array<number>(k * k).fill(0);
   for (const [grp, mu] of [[L, muL], [R, muR]] as const) {
     for (const c of grp) {
       for (let a = 0; a < k; a++) for (let b = 0; b < k; b++) {
-        cov[a * k + b] += (c.ev.features[feats[a]] - mu[a]) * (c.ev.features[feats[b]] - mu[b]);
+        cov[a * k + b] += (x(c, feats[a], a) - mu[a]) * (x(c, feats[b], b) - mu[b]);
       }
     }
   }
   const dof = Math.max(1, L.length + R.length - 2);
   for (let q = 0; q < cov.length; q++) cov[q] /= dof;
-  return { features: feats, muL, muR, cov };
+  return RELATIVE ? { features: feats, muL, muR, cov, ref } : { features: feats, muL, muR, cov };
 }
 
 function fitModel(cands: Cand[], trainedOn: string[]): ClickModel {
@@ -310,7 +340,7 @@ function report(label: string, t: Tally): void {
 const FILES = cliFiles.length > 0 ? cliFiles : defaultFiles();
 if (FILES.length === 0) throw new Error(`no recordings found in ${DATA_DIR}`);
 const recs = FILES.map(loadRec);
-const cands = recs.map(candidatesOf);
+const cands = recs.map((r, i) => candidatesOf(r, i));
 
 console.log('Recordings');
 recs.forEach((rec, i) => {
@@ -375,22 +405,24 @@ const gm = (c: Cand[], f: string): number => mean(c.map((x) => x.ev.features[f])
 console.log(`  taps: ${L.length} L, ${R.length} R; mean peak L ${Math.exp(gm(L, 'lpk')).toFixed(2)} g, R ${Math.exp(gm(R, 'lpk')).toFixed(2)} g; mean half-width L ${Math.exp(gm(L, 'lhw')).toFixed(1)} ms, R ${Math.exp(gm(R, 'lhw')).toFixed(1)} ms`);
 console.log(`  tap gate: ${finalModel.tap.features.map((f, q) => `${f} ${finalModel.tap.weights[q].toFixed(2)}`).join(', ')}; bias ${finalModel.tap.bias.toFixed(2)}, threshold ${finalModel.tap.threshold.toFixed(2)}`);
 
-// ---------- write algorithms/clicks/model.ts ----------
+// ---------- write algorithms/clicks/models/<name>.ts ----------
 if (DRY) {
-  console.log('\n--dry: model.ts not rewritten');
+  console.log('\n--dry: no model file written');
 } else {
   const num = (v: number): string => String(Number(v.toPrecision(7)));
   const list = (xs: number[]): string => `[${xs.map(num).join(', ')}]`;
   const t = finalModel.tap, s = finalModel.side;
-  const source = `// Generated by scripts/train-clicks.ts (npm run train:clicks). Do not edit by hand:
+  const sideDoc = RELATIVE ? `${s.features.join(' and ')}, each minus the session's typical tap (ref = fallback)` : `${s.features.join(' and ')} (absolute, no typical tap)`;
+  const source = `// Generated by scripts/train-clicks.ts (npm run train:clicks -- --name=${NAME} --side=${SIDE_MODE}). Do not edit by hand:
 // change the recordings or the detector, then run the script again to regenerate this file.
-import type { ClickModel } from './detector.ts';
+import type { ClickModel } from '../detector.ts';
 
 /**
  * tap:  logistic regression (tap vs not a tap) on ${t.features.length} features of a candidate peak; a tap when score >= threshold.
- * side: linear discriminant on ${s.features.join(' and ')}; L = index (left click), R = pinky (right click).
+ * side: linear discriminant on ${sideDoc};
+ * L = index (left click), R = pinky (right click).
  */
-export const CLICK_MODEL: ClickModel | null = {
+export const ${CONST_NAME}: ClickModel = {
   tap: {
     features: ${JSON.stringify(t.features)},
     mean: ${list(t.mean)},
@@ -403,7 +435,7 @@ export const CLICK_MODEL: ClickModel | null = {
     features: ${JSON.stringify(s.features)},
     muL: ${list(s.muL)},
     muR: ${list(s.muR)},
-    cov: ${list(s.cov)},
+    cov: ${list(s.cov)},${RELATIVE ? `\n    ref: ${list(s.ref!)},` : ''}
   },
   trainedOn: ${JSON.stringify(finalModel.trainedOn)},
 };

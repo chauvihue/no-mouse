@@ -4,13 +4,15 @@
 //   s.<field>       simulator settings (src/sim/imu.ts)   t.<field>  tap-signature settings
 // Texts follow the field comments in algorithms/config.ts and how pipeline.ts / stroke.ts / gravity.ts use them.
 
+import { CLICK_MODELS } from '../../../algorithms/clicks/models/index.ts';
+
 export const INFO: Record<string, string> = {
   // ── section notes (moved out of the visible text) ──
   'h.live': 'Moves the cursor with the real MPU-6050 instead of the simulated one. The ESP32 must print t,ax,ay,az,gx,gy,gz lines at 921600 baud. Keep the IMU still for the first second while it calibrates. Needs Chrome or Edge. If the status says the port is busy, close anything else using it (for example the PlatformIO serial monitor) and try again. While receiving, the status shows the sample rate; the pipeline is tuned for 1 kHz, so at a low rate motion is coarse and tap detection is unreliable (untick Tap detection if hand motion triggers clicks). It also reports garbled lines and sensor warnings, which mean readings were lost or damaged.',
   'h.desk': 'Move your mouse over the pad to slide the simulated hand. Click to grab it (pointer lock: the real pointer disappears); Esc releases. Tap with J = index (left click), L = pinky (right click); mouse buttons do the same while grabbed.',
   'h.train': 'The finger is decided by a trained model (per-axis accel peak and RMS, gyro peaks, impact size, duration, gyro/accel ratio), not a hand-written rule.',
   'h.replay': 'Columns t, ax, ay, az, gx, gy, gz and an optional label. t in s (ms auto-detected), accel in g (m/s² auto-detected), gyro in °/s. Label index or pinky on a tap\'s rows.',
-  'h.clicktest': 'Quiz: a LEFT or RIGHT prompt every 2.5 s; a click counts if it peaks within 1.5 s. Sensitivity 2× lowers the amplitude and tap-score thresholds; it never changes which finger a tap is assigned to. Teach takes about 40 s and keeps the result in this browser. The live pipeline keeps running underneath with its tap detection off.',
+  'h.clicktest': 'Quiz: a LEFT or RIGHT prompt every 2.5 s; a click counts if it peaks within 1.5 s. Sensitivity 2× lowers the amplitude and tap-score thresholds; it never changes which finger a tap is assigned to. Model picks which click model runs; Teach is kept per model, in this browser. Teach takes about 40 s: it sets how hard your normal tap is (the finger decision compares each tap with it), the finger centres, the tap threshold and the amplitude floor. The live pipeline keeps running underneath with its tap detection off.',
 
   recTool: 'Records every IMU reading and what the cursor did with it, saved as a CSV (up to 10 min). Free works in the simulator too; Guided needs the ESP32. While recording, click it (or the Stop pill in the header) to stop and save.',
   recMode: 'Free: record whatever you do and save the CSV when you stop (up to 10 min). Guided: a 3-2-1 countdown, then a timed script of moves or taps that is recorded and saved as a CSV labelled with each step. Guided needs the ESP32 connected.',
@@ -29,8 +31,9 @@ export const INFO: Record<string, string> = {
   abTaps: 'Include the tap test (finger accuracy and cursor jump per tap) in the A/B run.',
   abRepeats: 'Runs per test with different noise seeds, 1–20. More repeats = steadier averages but a longer run.',
   abDriftS: 'Length of the drift test in seconds (5–120). Longer shows slow drift but takes longer.',
-  clfKind: 'Tap classifier model that decides index vs pinky from the tap features. Logistic regression learns a weighted boundary; nearest centroid compares to the average tap of each finger. Switching refits on the current training set.',
+  clfKind: 'Legacy click source only. Tap classifier model that decides index vs pinky from the tap features. Logistic regression learns a weighted boundary; nearest centroid compares to the average tap of each finger. Switching refits on the current training set.',
   clfN: 'Taps per finger collected by "Train" (3–50). More taps = a better-fitted classifier but a longer session.',
+  ctModel: 'Also the model the mouse clicks with (and its Teach profile). ' + CLICK_MODELS.map(m => `${m.label}: ${m.desc}`).join(' '),
   ctSens: 'Click detector sensitivity, 0.5×–2×. Above 1× lowers the amplitude threshold and the tap-score threshold: lighter taps are found, but more false clicks. It never changes which finger a tap is assigned to.',
   ctQuiz: 'Quiz mode: a LEFT or RIGHT prompt every 2.5 s. A click counts for a prompt if it peaks within 1.5 s of it; the score shows accuracy, wrong side and missed.',
   ctSound: 'Beeps for quiz and Teach prompts (different pitch for left and right). Off = silent.',
@@ -45,8 +48,9 @@ export const INFO: Record<string, string> = {
   'step.enableVelocityDecay': 'Small leak on the velocity integrator (rate set under Parameters). Off: velocity is never leaked, so drift only ends at a stillness reset.',
   'step.enableDeadzone': 'Ignores velocities below the deadzone value so the cursor does not creep. Off: even tiny velocities move the cursor.',
   'step.enableSpeedCurve': 'Cursor gain rises with hand speed: slow = fine control, fast = long reach. Off: one constant gain for all speeds.',
-  'step.enableClickFreeze': 'On a detected tap, rolls the cursor back to just before the tap and holds it briefly, so the finger tap does not move the pointer. Off: taps can nudge the cursor.',
-  'step.enableTaps': 'Tap detection and finger classification (index = left click, pinky = right click). Off by default in the app: a fast flick or sliding vibration can trigger it.',
+  'step.enableClickFreeze': 'On a click, puts the cursor back to where it was just before the tap and holds it briefly, so the finger tap does not move the pointer. With the click model the click is known ~150 ms after the tap, so this works backwards. Off: taps can nudge the cursor.',
+  'step.enableTaps': 'Mouse clicks (index = left click, pinky = right click). On by default with live input, using the click model chosen in the Click tester; off by default in the simulator. A false click only freezes the cursor for a moment.',
+  clickSource: 'Where the mouse clicks come from. Click model: the detector and model chosen in the Click tester, with your Teach profile. Legacy: the old high-pass threshold and tap classifier (the simulator always uses this one, its made-up taps only work with it).',
 
   // ── pipeline modes ──
   fusionMode: 'How tilt (gravity) is tracked. "Accel" modes move the cursor from the accelerometer alone and ignore the gyro (Kalman or complementary filter). Madgwick fuses gyro and accel. Gyro only never corrects with the accel. Static freezes orientation at the start. Switching recalibrates.',
@@ -91,7 +95,7 @@ export const INFO: Record<string, string> = {
   'p.gainLinear': 'Constant cursor gain (px per metre) used only when the speed curve is off.',
   'p.freezePreMs': 'Click freeze: on a tap, the cursor is rolled back this far before the tap onset, so the finger tap does not shift the pointer.',
   'p.freezePostMs': 'Click freeze: the cursor is held for this long after a tap. Longer = steadier clicks but the cursor is stuck longer.',
-  'p.tapThresholdG': 'Tap detection: peak of the high-passed acceleration needed to trigger a tap. Lower = lighter taps found but more false triggers from motion.',
+  'p.tapThresholdG': 'Legacy click source only. Tap detection: peak of the high-passed acceleration needed to trigger a tap. Lower = lighter taps found but more false triggers from motion.',
   'p.tapHighpassHz': 'High-pass cut-off that separates the sharp tap from slower hand motion. Higher = ignores more hand motion but may weaken soft taps.',
   'p.tapWindowMs': 'Window after the trigger from which tap features (peaks, RMS, duration) are taken for classifying index vs pinky.',
 

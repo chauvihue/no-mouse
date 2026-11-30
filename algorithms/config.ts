@@ -10,6 +10,7 @@ export const isAccelOnly = (m: FusionMode): boolean => m === 'accel-complementar
 export type MotionModel = 'integrate' | 'stroke' | 'segment';
 export type SegLive = 'raw' | 'stroke';
 export type ClassifierKind = 'logistic' | 'centroid';
+export type ClickSource = 'model' | 'legacy';
 export type SegRestTest = 'spread' | 'slide' | 'spread+slide';
 
 export interface PipelineConfig {
@@ -30,7 +31,8 @@ export interface PipelineConfig {
   enableDeadzone: boolean;      // 6. ignore tiny velocities
   enableSpeedCurve: boolean;    // 7. nonlinear gain (off ⇒ constant linear gain)
   enableClickFreeze: boolean;   // 8. lock cursor around a detected tap
-  enableTaps: boolean;          // 9. tap detection + classification
+  enableTaps: boolean;          // 9. clicks on/off (both sources)
+  clickSource: ClickSource;     // 'model': streaming click detector + the chosen model/profile; 'legacy': threshold trigger + TapClassifier
 
   // 1. Calibration
   calibrationMs: number;
@@ -171,6 +173,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   enableSpeedCurve: true,
   enableClickFreeze: true,
   enableTaps: true,
+  clickSource: 'legacy',   // the headless checks and the simulator use the old tap path; the app uses 'model'
 
   calibrationMs: 1000,
   calibSkipMs: 0,
@@ -270,12 +273,13 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
 
 /**
  * What the app runs with (and what scripts/bench-real.ts scores real recordings with): no gyro
- * for cursor motion, the stroke tracker, the sliding detector on, taps parked for now.
+ * for cursor motion, the stroke tracker, the sliding detector on, clicks from the click model
+ * (clickSource 'model', with the freeze that works backwards from the accepted click).
  */
 export const APP_PIPELINE_CONFIG: PipelineConfig = {
   ...DEFAULT_PIPELINE_CONFIG,
   fusionMode: 'accel-kalman', motionModel: 'stroke', enableSlideDetect: true,
-  enableTaps: false, enableClickFreeze: false,
+  enableTaps: true, enableClickFreeze: true, clickSource: 'model',
 };
 
 export function cloneConfig(c: PipelineConfig): PipelineConfig {
@@ -294,7 +298,7 @@ export const PIPELINE_STEPS = [
   { key: 'enableDeadzone', label: '6. Deadzone' },
   { key: 'enableSpeedCurve', label: '7. Speed curve' },
   { key: 'enableClickFreeze', label: '8. Click freeze' },
-  { key: 'enableTaps', label: '9. Tap detection' },
+  { key: 'enableTaps', label: '9. Click detection' },
 ] as const;
 
 export type StepKey = (typeof PIPELINE_STEPS)[number]['key'];

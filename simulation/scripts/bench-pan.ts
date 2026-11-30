@@ -5,6 +5,10 @@
 //       npm run bench:pan -- '{"motionModel":"segment"}'    (extra config merged over APP_PIPELINE_CONFIG)
 //       npm run bench:pan -- --grid                         (fusion x motion x slide baseline table)
 //       npm run bench:pan -- --json                         (per-section numbers and score as JSON)
+//       npm run bench:pan -- --clicks                       (mouse clicks on, model source: false clicks/min and the cost of the freezes vs clicks off)
+//
+// The motion numbers are always scored with the mouse clicks off (the panning takes have no taps, so any click is a false one)
+// unless --clicks is given.
 //
 // A move's displacement = estimated hand position at the end of the pause after the move
 //   minus the position at the end of the step before the move (the pause or rest before it).
@@ -73,17 +77,21 @@ function load(path: string): Loaded {
  * Repeating a 300-sample block instead (as bench-moves.ts does) puts a seam every 300 samples: fake
  * vibration, which pushes the sliding threshold to ~86 mg. Those samples get position 0; no move uses them.
  */
-function replay(samples: ImuSample[], cfg: PipelineConfig): { px: Float64Array; py: Float64Array } {
+function replay(samples: ImuSample[], cfg: PipelineConfig): { px: Float64Array; py: Float64Array; clicks: { t: number; side: string }[]; frozenS: number; minutes: number } {
   const p = new Pipeline({ ...cfg, screenW: 1e6, screenH: 1e6 });
   p.reset(5e5, 5e5);
   const t0 = samples[0].t, n = samples.length;
   const nCal = Math.max(1, Math.round(((cfg.calibrationMs + (cfg.enableCalibration ? cfg.calibSkipMs : 0)) * cfg.sampleRateHz) / 1000));
   const px = new Float64Array(n), py = new Float64Array(n);
+  const clicks: { t: number; side: string }[] = [];
+  let frozen = 0;
   samples.forEach((s, i) => {
     const o = p.step({ ...s, t: s.t - t0 });
     if (i >= nCal) { px[i] = o.pos[0] * 100; py[i] = o.pos[1] * 100; }
+    if (o.tap) clicks.push({ t: o.tap.tClassified, side: o.tap.finger === 'index' ? 'L' : 'R' });
+    if (o.frozen) frozen++;
   });
-  return { px, py };
+  return { px, py, clicks, frozenS: frozen / cfg.sampleRateHz, minutes: (samples[n - 1].t - t0) / 60 };
 }
 
 /** Move displacements (cm) and the tilt drift (cm) of one take. */
@@ -157,11 +165,13 @@ const fi = args.indexOf('--file');
 const fileSel = fi >= 0 ? args[fi + 1] : 'take01';
 const files = fileSel === 'both' ? ['take01', 'take02'] : [fileSel];
 const extra: Partial<PipelineConfig> = JSON.parse(args.find(a => a.startsWith('{')) ?? '{}');
+const withClicks = args.includes('--clicks');
+const APP_NOCLICK: PipelineConfig = { ...APP_PIPELINE_CONFIG, enableTaps: false }; // motion benchmark: clicks off
 for (const f0 of files) if (!FILES[f0]) throw new Error(`--file must be take01, take02 or both (got ${f0})`);
 
 // The axis: fixed once from take01 with the app config (no overrides), the same for every run.
 const L1 = load(DATA_DIR + FILES.take01);
-const r1 = replay(L1.samples, APP_PIPELINE_CONFIG);
+const r1 = replay(L1.samples, APP_NOCLICK);
 const AXIS = fitAxis(displacements(L1, r1.px, r1.py).moves);
 const axis = { ax: AXIS.ax, ay: AXIS.ay };
 
@@ -174,15 +184,36 @@ if (grid) {
   const out: Record<string, unknown> = {};
   for (const fi0 of files) {
     const table = rows.map(([label, cfg]) => {
-      const e = runTake(fi0, { ...APP_PIPELINE_CONFIG, ...cfg, ...extra }, axis, label);
+      const e = runTake(fi0, { ...APP_NOCLICK, ...cfg, ...extra }, axis, label);
       out[`${fi0}:${label}`] = e;
       return { config: label, score: +e.score.toFixed(2), quick: pm(e.secs[0]), normal: pm(e.secs[1]), slow: pm(e.secs[2]), vslow: pm(e.secs[3]), 'sign%': +e.meanCorrect.toFixed(0), 'tilt cm': +f(e.tiltCm), };
     }).sort((a, b) => a.score - b.score);
     if (!asJson) { console.log(`\n${fi0}  (axis ${AXIS.deg.toFixed(1)}°, sorted by score)`); console.table(table); }
   }
   if (asJson) console.log(JSON.stringify(out, null, 2));
+} else if (withClicks) {
+  // clicks on (model source, default model) vs off, same takes: false clicks per minute, and what the freezes cost
+  for (const fi0 of files) {
+    if (!loaded.has(fi0)) loaded.set(fi0, load(DATA_DIR + FILES[fi0]));
+    const L = loaded.get(fi0)!;
+    const run = (on: boolean) => {
+      const r = replay(L.samples, { ...APP_NOCLICK, enableTaps: on, ...extra });
+      const d = displacements(L, r.px, r.py);
+      const e = evaluate(on ? 'clicks on' : 'clicks off', d.moves, d.tiltCm, axis);
+      const sAll = d.moves.filter(m => SPEED.includes(m.section)).map(m => m.dir * (m.dx * axis.ax + m.dy * axis.ay));
+      return { r, e, sSum: sAll.reduce((a, b) => a + b, 0), n: sAll.length };
+    };
+    const off = run(false), on = run(true);
+    const min = on.r.minutes;
+    console.log(`\n${fi0}  ${min.toFixed(2)} min, clicks ON = ${APP_PIPELINE_CONFIG.clickSource} source, default model`);
+    console.log(`  false clicks: ${on.r.clicks.length} (${(on.r.clicks.length / min).toFixed(2)} per min; L ${on.r.clicks.filter(c => c.side === 'L').length}, R ${on.r.clicks.filter(c => c.side === 'R').length})  at t = ${on.r.clicks.map(c => c.t.toFixed(1)).join(', ')} s`);
+    console.log(`  cursor frozen ${on.r.frozenS.toFixed(2)} s of ${(min * 60).toFixed(0)} s`);
+    console.log(`  settled displacement over ${on.n} moves (sum of s, cm): off ${f(off.sSum)}, on ${f(on.sSum)}  (${f(100 * (on.sSum - off.sSum) / off.sSum)} %)`);
+    console.log(`  mean per section off: ${off.e.secs.map(x => f(x.mean)).join(' / ')}   on: ${on.e.secs.map(x => f(x.mean)).join(' / ')}   (quick/normal/slow/very-slow, cm)`);
+    console.log(`  tilt drift off ${f(off.e.tiltCm)} on ${f(on.e.tiltCm)} cm;  SCORE off ${f(off.e.score, 2)} on ${f(on.e.score, 2)};  correct-sign % off ${f(off.e.meanCorrect, 0)} on ${f(on.e.meanCorrect, 0)}`);
+  }
 } else {
-  const cfg = { ...APP_PIPELINE_CONFIG, ...extra };
+  const cfg = { ...APP_NOCLICK, ...extra };
   const res: Record<string, unknown> = {};
   for (const fi0 of files) {
     const e = runTake(fi0, cfg, axis, fi0);

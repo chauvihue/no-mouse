@@ -312,7 +312,7 @@ if (hard) {
   secs = a.secs; note = a.note;
 }
 
-const results = SETUPS.map(([label, cfg]) => evaluate(label, { ...APP_PIPELINE_CONFIG, ...cfg, ...extra }, samples, tr, secs, runs, settled));
+const results = SETUPS.map(([label, cfg]) => evaluate(label, { ...APP_PIPELINE_CONFIG, enableTaps: false, ...cfg, ...extra }, samples, tr, secs, runs, settled));
 
 if (asJson) {
   const out: Record<string, unknown> = {};

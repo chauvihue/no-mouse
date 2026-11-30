@@ -1,13 +1,16 @@
 // Click tester: checks the left (index) and right (pinky) click detector live on the real IMU.
 // It runs the streaming detector and models that scripts/train-clicks.ts fits
-// (algorithms/clicks/detector.ts, algorithms/clicks/model.ts), fed beside the normal live pipeline, which is
+// (algorithms/clicks/detector.ts, the models in algorithms/clicks/models/), fed beside the normal live pipeline, which is
 // not changed. Opened from the Live IMU card while the ESP32 is connected. "Teach" adapts the detector to
-// the user (algorithms/clicks/teach.ts) and keeps the result in localStorage.
+// the user (algorithms/clicks/teach.ts) and keeps the result in localStorage, one profile per model.
+// The Model select picks which of the click models runs; a profile is only valid for the model it was taught on.
+// The same choice drives the mouse: onChoice hands the model and its profile to the pipeline (main.ts), so the
+// cursor's clicks use what is set here.
 
 import { DECISION_DELAY_S } from '../../../algorithms/clicks/detector.ts';
-import type { ClickDetector, ClickEvent, ClickProfile, ImuReading, Side } from '../../../algorithms/clicks/detector.ts';
+import type { ClickDetector, ClickEvent, ClickModel, ClickProfile, ImuReading, Side } from '../../../algorithms/clicks/detector.ts';
 import { ClickEngine } from '../../../algorithms/clicks/engine.ts';
-import { CLICK_MODEL } from '../../../algorithms/clicks/model.ts';
+import { CLICK_MODELS, DEFAULT_CLICK_MODEL_ID, clickModelById } from '../../../algorithms/clicks/models/index.ts';
 import { buildProfile, parseProfile } from '../../../algorithms/clicks/teach.ts';
 import type { TeachSummary } from '../../../algorithms/clicks/teach.ts';
 import { theme } from './theme.ts';
@@ -29,24 +32,39 @@ type TeachKind = 'ready' | 'L' | 'R' | 'still' | 'move';
 interface TeachStep { kind: TeachKind; dur: number; text: string; t0: number }
 const TEACH_TAP_S = 2.2;        // one tap prompt; the tap may land up to ~1.4 s after the beep
 const TEACH_SKIP_S = 0.4;       // events this soon after a still/move step starts are ignored
-const TEACH_KEY = 'wml.clickProfile.v1';
+const TEACH_KEY = 'wml.clickProfile.v1';        // before the model picker: one profile for all
+const MODEL_KEY = 'wml.clickModel';
+const teachKey = (id: string): string => `${TEACH_KEY}.${id}`;
 interface Teach { steps: TeachStep[]; end: number; events: ClickEvent[]; prevSens: number }
 interface Stored { profile: ClickProfile; summary: TeachSummary; taught: string }
 
-function loadStored(): Stored | null {
-  if (!CLICK_MODEL) return null;
+function loadStored(id: string, model: ClickModel): Stored | null {
   try {
-    const raw = localStorage.getItem(TEACH_KEY);
+    const raw = localStorage.getItem(teachKey(id));
     if (!raw) return null;
     const o = JSON.parse(raw) as { profile?: unknown; summary?: TeachSummary; taught?: string };
-    const profile = parseProfile(o.profile, CLICK_MODEL);
+    const profile = parseProfile(o.profile, model);
     return profile && o.summary ? { profile, summary: o.summary, taught: String(o.taught ?? '') } : null;
   } catch { return null; }
 }
-function saveStored(v: Stored | null): void {
+function saveStored(id: string, v: Stored | null): void {
   try {
-    if (v) localStorage.setItem(TEACH_KEY, JSON.stringify(v)); else localStorage.removeItem(TEACH_KEY);
+    if (v) localStorage.setItem(teachKey(id), JSON.stringify(v)); else localStorage.removeItem(teachKey(id));
   } catch { /* storage blocked: the profile lasts until the page closes */ }
+}
+/** The single profile saved before the picker belongs to "tilt-ref" if it has a typical tap (ref), else to "original". */
+function migrateLegacyProfile(): void {
+  try {
+    const raw = localStorage.getItem(TEACH_KEY);
+    if (!raw) return;
+    const id = (JSON.parse(raw) as { profile?: { ref?: unknown } }).profile?.ref !== undefined ? 'tilt-ref' : 'original';
+    if (!localStorage.getItem(teachKey(id))) localStorage.setItem(teachKey(id), raw);
+    localStorage.removeItem(TEACH_KEY);
+  } catch { /* unreadable or blocked: left as it is */ }
+}
+function savedModelId(): string {
+  try { const id = localStorage.getItem(MODEL_KEY); if (id && CLICK_MODELS.some(m => m.id === id)) return id; } catch { /* blocked */ }
+  return DEFAULT_CLICK_MODEL_ID;
 }
 
 /** One short tone, same envelope as the guided recording's beeps. */
@@ -73,9 +91,12 @@ export class ClickTester {
   private readonly strip = $<HTMLCanvasElement>('ctStrip');
 
   private open = false;
-  private readonly engine = new ClickEngine();
+  private readonly modelSel = $<HTMLSelectElement>('ctModel');
+  private modelId = DEFAULT_CLICK_MODEL_ID;
+  private model: ClickModel = clickModelById(DEFAULT_CLICK_MODEL_ID).model;
+  private engine = new ClickEngine({ model: this.model });
   private det: ClickDetector | null = null;   // the engine's detector, once the first reading has arrived
-  private stored: Stored | null = loadStored();
+  private stored: Stored | null = null;
   private teach: Teach | null = null;
   private lastT = 0;                       // device time of the newest reading
   private raf = 0;
@@ -84,6 +105,8 @@ export class ClickTester {
   private markers: { t: number; side: Side }[] = [];
   private quiz = { on: false, next: 0, prompt: null as Prompt | null, results: [] as Result[], extra: 0 };
   private audio: AudioContext | null = null;
+  /** Called with the model and profile in force whenever either changes (and from pushChoice). Set by main.ts. */
+  onChoice: ((model: ClickModel, profile: ClickProfile | null) => void) | null = null;
 
   constructor() {
     this.btn.addEventListener('click', () => this.openTester());
@@ -91,7 +114,14 @@ export class ClickTester {
     $('ctRecal').addEventListener('click', () => this.det?.recalibrate());
     $('ctTeach').addEventListener('click', () => { if (this.teach) this.endTeach(false); else this.startTeach(); });
     $('ctForget').addEventListener('click', () => this.forget());
-    this.engine.setProfile(this.stored?.profile ?? null);
+    migrateLegacyProfile();
+    for (const m of CLICK_MODELS) {
+      const o = document.createElement('option');
+      o.value = m.id; o.textContent = m.label; o.title = m.desc;
+      this.modelSel.appendChild(o);
+    }
+    this.modelSel.addEventListener('change', () => this.setModel(this.modelSel.value));
+    this.setModel(savedModelId(), false);
     $('ctReset').addEventListener('click', () => this.resetStats());
     this.sensInput.addEventListener('input', () => {
       const v = Number(this.sensInput.value);
@@ -101,6 +131,26 @@ export class ClickTester {
     this.quizBox.addEventListener('change', () => this.setQuiz(this.quizBox.checked));
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && this.open) this.close(); });
     this.renderScore();
+  }
+
+  /** Hands the current model and profile to the mouse (the pipeline). */
+  pushChoice(): void { this.onChoice?.(this.model, this.stored?.profile ?? null); }
+
+  /** Switches the click model: new detector (the live stream keeps going), that model's profile, fresh counts. */
+  private setModel(id: string, remember = true): void {
+    if (this.teach) this.endTeach(false);
+    const info = clickModelById(id);
+    this.modelId = info.id;
+    this.model = info.model;
+    this.modelSel.value = info.id;
+    if (remember) { try { localStorage.setItem(MODEL_KEY, info.id); } catch { /* storage blocked */ } }
+    const sens = Number(this.sensInput.value);
+    this.stored = loadStored(info.id, info.model);
+    this.engine = new ClickEngine({ model: info.model, sensitivity: sens, profile: this.stored?.profile ?? null });
+    this.det = null;
+    this.resetStats();
+    this.showTeachInfo();
+    this.pushChoice();
   }
 
   /** Enabled only while the live IMU is connected (like the guided recording button). */
@@ -226,7 +276,7 @@ export class ClickTester {
 
   private startTeach(): void {
     const det = this.det;
-    if (!CLICK_MODEL || !det || det.calibrating) { $('ctTeachInfo').textContent = 'Wait for the start-up to finish, then press Teach again.'; return; }
+    if (!det || det.calibrating) { $('ctTeachInfo').textContent = 'Wait for the start-up to finish, then press Teach again.'; return; }
     this.quizBox.checked = false;
     this.setQuiz(false);
     try {
@@ -283,7 +333,7 @@ export class ClickTester {
     if (this.det) this.det.rejectedEvents = false;
     this.engine.setProfile(this.stored?.profile ?? null);
     this.engine.setSensitivity(tc.prevSens);
-    if (!finished || !CLICK_MODEL) { this.showTeachInfo(finished ? '' : 'Teaching cancelled.'); return; }
+    if (!finished) { this.showTeachInfo(finished ? '' : 'Teaching cancelled.'); return; }
 
     const taps: { side: Side; ev: ClickEvent }[] = [];
     const negatives: ClickEvent[] = [];
@@ -300,19 +350,21 @@ export class ClickTester {
       this.showTeachInfo(`Teaching failed: heard ${nL} index and ${nR} pinky taps (need at least 3 of each). The previous setting is kept — try again with firmer taps or a higher sensitivity.`);
       return;
     }
-    const { profile, summary } = buildProfile(CLICK_MODEL, { taps, negatives });
+    const { profile, summary } = buildProfile(this.model, { taps, negatives });
     this.stored = { profile, summary, taught: new Date().toISOString() };
-    saveStored(this.stored);
+    saveStored(this.modelId, this.stored);
     this.engine.setProfile(profile);
     this.showTeachInfo();
+    this.pushChoice();
   }
 
   private forget(): void {
     if (this.teach) this.endTeach(false);
     this.stored = null;
-    saveStored(null);
+    saveStored(this.modelId, null);
     this.engine.setProfile(null);
     this.showTeachInfo('Back to the trained default.');
+    this.pushChoice();
   }
 
   private showTeachInfo(note = ''): void {
@@ -323,11 +375,10 @@ export class ClickTester {
         const g = (v: number | null) => (v === null ? '—' : `${v.toFixed(2)} g`);
         return `Personal setting taught ${st.taught.slice(0, 16).replace('T', ' ')} UTC: index ${g(s.peakL)} (${s.nL} taps), pinky ${g(s.peakR)} (${s.nR} taps), ${s.nNeg} non-tap events seen, tap test ${s.gateShift >= 0 ? '+' : ''}${s.gateShift.toFixed(1)}, amplitude floor ${s.ampMinG.toFixed(3)} g${s.overlap ? ' — some non-taps looked like your softest tap, so those may still count' : ''}.`;
       })()
-      : (CLICK_MODEL ? 'Using the trained default. Teach… adapts it to you in about 40 s.' : 'No trained model: run npm run train:clicks.');
+      : 'Using the trained default. Teach… adapts it to you in about 40 s.';
     if (note) text = `${note} ${text}`;
     $('ctTeachInfo').textContent = text;
     $('ctForget').classList.toggle('hidden', !st);
-    ($('ctTeach') as HTMLButtonElement).disabled = !CLICK_MODEL;
   }
 
   // ── per-frame drawing ─────────────────────────────────────────────────────

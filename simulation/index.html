@@ -61,16 +61,17 @@
           <div class="card">
             <h3 data-info="h.train">Train</h3>
             <div class="row wrap">
-              <label>Model
+              <label class="legacy-only">Model
                 <select id="clfKind"><option value="logistic">Logistic regression</option><option value="centroid">Nearest centroid</option></select>
               </label>
-              <label>Taps / finger <input type="number" id="clfN" value="10" min="3" max="50" style="width:4em" /></label>
+              <label class="legacy-only">Taps / finger <input type="number" id="clfN" value="10" min="3" max="50" style="width:4em" /></label>
             </div>
             <div class="row wrap">
-              <button id="clfTrain" class="primary">Train (tap J / L)</button>
-              <button id="clfAuto">Auto-train (40 taps)</button>
+              <button id="clfTrain" class="primary legacy-only">Train (tap J / L)</button>
+              <button id="clfAuto" class="legacy-only">Auto-train (40 taps)</button>
               <button id="clfClear">Clear stats</button>
             </div>
+            <p class="hint model-only hidden">Mouse clicks now come from the click model chosen in the Click tester (Live IMU card), so the legacy training is hidden. It applies to the simulator and to the Legacy click source (Pipeline steps).</p>
             <div id="clfPrompt" class="prompt hidden"></div>
             <div id="clfModelInfo" class="hint"></div>
           </div>
@@ -242,6 +243,7 @@
       <div id="ctLast" class="ct-last hint"></div>
       <canvas id="ctStrip" class="ct-strip" title="Last 3 s of the 20 Hz high-passed accel magnitude (the tap band); dashed line = detection threshold; coloured lines = detected taps"></canvas>
       <div class="ct-controls">
+        <label>Model <select id="ctModel"></select></label>
         <label>Sensitivity <input type="range" id="ctSens" min="0.5" max="2" step="0.05" value="1" /> <span id="ctSensV">1.00×</span></label>
         <button id="ctRecal" type="button" title="Measure the noise level again from now">Recalibrate</button>
         <button id="ctTeach" type="button" title="5 index taps, 5 pinky taps, a still hand and a moving hand (about 40 s): adapts the detector to you">Teach…</button>

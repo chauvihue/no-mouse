@@ -83,7 +83,7 @@ for (const rec of RECORDINGS) {
   console.log('  score = mean over phases of |mean swing − true| + scatter + sideways (cm, lower is better)');
   console.log(`  ${'setup'.padEnd(22)}${rec.phases.map(p => `${p.name} (true ${p.lengthCm})`.padStart(34)).join('')}   score`);
   for (const [label, cfg] of SETUPS) {
-    const { px, py } = replay(samples, { ...APP_PIPELINE_CONFIG, ...cfg, ...extra }); // as the app runs it
+    const { px, py } = replay(samples, { ...APP_PIPELINE_CONFIG, enableTaps: false, ...cfg, ...extra }); // as the app runs it
     let score = 0;
     const cells = rec.phases.map(ph => {
       const a = samples.findIndex(s => s.t - t0 >= ph.t0), b = samples.findIndex(s => s.t - t0 >= ph.t1);

@@ -1,6 +1,6 @@
 # Wrist Mouse Lab
 
-Interactive browser simulation of a wrist-worn IMU gesture mouse: an MPU-6050 on the back of the wrist, read by an ESP32 at 1 kHz. Cursor motion comes from integrating acceleration. Index taps are left clicks and pinky taps are right clicks; a trained classifier tells them apart.
+Interactive browser simulation of a wrist-worn IMU gesture mouse: an MPU-6050 on the back of the wrist, read by an ESP32 at 1 kHz. Cursor motion comes from integrating acceleration. Index taps are left clicks and pinky taps are right clicks. With the real board the mouse clicks with the click model chosen in the Click tester; the simulator uses the older tap classifier.
 
 ## Run it
 
@@ -62,7 +62,7 @@ If a bias is over 150 mg or a scale is outside 90–110 %, the result is rejecte
 
 ### Click tester
 
-In the Live IMU card, the **Click tester** tool (enabled while the ESP32 is connected) opens a panel that checks left and right clicks live, without touching the cursor pipeline:
+In the Live IMU card, the **Click tester** tool (enabled while the ESP32 is connected) opens a panel that checks left and right clicks live. Its **Model** select and **Teach** profile are also what the mouse itself clicks with (Pipeline steps → Click source = Click model, the default): switching the model or finishing Teach hands them to the pipeline at once, without resetting the cursor. Rest of the panel:
 
 - **LEFT · index** and **RIGHT · pinky** pads flash and count each detected click. Below them: the last click's peak (g) and its confidence, and a strip of the last 3 s of the 20 Hz high-passed accel magnitude (the tap band) with the detection threshold (dashed) and each detected tap coloured by side.
 - Start-up takes about 1.5 s (history for the detector and a noise estimate). **Recalibrate** measures the noise level again. **Sensitivity** (0.5×–2×) lowers (above 1×) or raises the amplitude threshold and the tap test: 2× finds lighter taps and also more false ones. It never changes which finger a tap is assigned to.
@@ -76,7 +76,9 @@ How it works (`../algorithms/clicks/detector.ts`; `../algorithms/README.md` has 
 3. 150 ms after the peak a logistic **tap test** looks at the quiet before the peak, the 1 s of history, how long the ring lasts and whether it has died away 100–150 ms later. Sliding, lifting and rotating leave sustained vibration or slow motion and fail it.
 4. A linear discriminant on the tap's peak amplitude and its 5 Hz / 20 Hz band ratio decides index (L) or pinky (R). Neither stage depends on the sensitivity setting for the finger decision.
 
-Check the live path without hardware: `npm run replay:clicks` feeds recordings through the same parser, rate probe and detector construction the page uses and checks the result against the offline numbers (also lost lines, a moving hand during start-up, sensitivity and the teach step).
+**Mouse clicks.** The pipeline feeds every reading to the same detector (`clickSource: 'model'`, `algorithms/pipeline.ts` step 9b). A click is known about 150 ms after the tap, so the click freeze works backwards: the cursor, velocity and position go back to where they were 20 ms before the tap peak and are held for 80 ms. Candidates the model rejects touch nothing. Each accepted click becomes the pipeline's `TapEvent` (index = left, pinky = right; `tTrigger` = peak time, `tClassified` = decision time, no feature vector). The old threshold trigger and tap classifier are the **Legacy** click source; the simulator always uses it, and its controls (tap threshold, classifier training) are hidden while the click model is the source. `npm run bench:pan -- --file both --clicks` replays the panning takes with the clicks on and reports false clicks per minute and what the freezes cost; the motion benchmarks (`bench:pan`, `bench:real`, `bench:moves`) score with the clicks off.
+
+Check the live path without hardware: `npm run replay:clicks` feeds recordings through the same parser, rate probe and detector construction the page uses and checks the result against the offline numbers (also lost lines, a moving hand during start-up, sensitivity and the teach step), and through the whole mouse pipeline (same clicks as the detector alone, and a click does not move the cursor).
 
 To retrain after recording new guided clicks takes (`npm run train:clicks`, or pass the CSV paths after `--`; `--dry` prints without rewriting): the script reads every `clicks_*`, `clicks2_*` and `panning_*` recording in `../data`, finds candidates with the same detector, labels click windows from `guide_click`, treats clicks v2 non-click windows and the panning takes as negatives, reports leave-one-recording-out numbers (detection, side accuracy, events per minute on panning and in pauses, a 0.5× softer tap simulation, sensitivity 0.75 / 1.5), then rewrites `../algorithms/clicks/model.ts`. Do not edit that file by hand. `npm run analyze:clicks` is the older offline analysis of the click takes.
 
@@ -150,7 +152,7 @@ The screen edges also act as a wall: velocity pushing further out is dropped, so
 
 ### Motion model (Pipeline steps → Motion model)
 
-The app starts with the **stroke tracker**. **Plain double integration** is the old behaviour. Taps (**8. Click freeze** and **9. Tap detection**) start switched off while the motion is being worked on, and the simulator adds no tap jolts while they are off. Tick them under Pipeline steps to bring them back.
+The app starts with the **stroke tracker**. **Plain double integration** is the old behaviour. Clicks (**8. Click freeze** and **9. Click detection**) start switched on with live input and replays, using the click model; in the simulator they start switched off (its vibration can set off the legacy trigger, and the simulator adds no tap jolts while they are off). Tick them under Pipeline steps to change that.
 
 **Is double integration lossy?** Not in itself. Integrating the *true* hand acceleration twice at 1 kHz reproduces the path exactly (0.0000 mm error over 34 cm of strokes). Adding MPU-6050 white noise (400 µg/√Hz) costs under 2 mm per stroke. The real loss is upstream: any tilt error leaks gravity into "hand acceleration", and integrating twice turns 0.02 g into centimetres within half a second. Without a gyro, wrist wobble during a stroke is exactly such a tilt error.
 
@@ -243,7 +245,7 @@ What it now reproduces: plain integration runs away by 2–3 m during nonstop sw
 
 Building it found a real bug: when the tracker undoes a "stroke" that was really a wrist tilt, accel-only mode took gravity from that one reading. With vibration, one reading can be 0.1 g off, which leaked up to 1 m/s² into the motion (22.8 cm of sideways spread in simulated swings). It now takes the last ~100 ms average (2.1 cm).
 
-It also showed that this vibration alone sets off the tap detector (25 Hz high-pass, 0.2 g), and the click freeze then swallows the motion. Taps stay off until tap detection learns to tell them apart.
+It also showed that this vibration alone sets off the tap detector (25 Hz high-pass, 0.2 g), and the click freeze then swallows the motion. That is why the legacy trigger is not used for the real board: the app clicks with the click model (clickSource 'model') instead.
 
 `runSwingTest` in `src/harness/scenarios.ts` scripts back-and-forth swings with no pause and scores them with the same `swingShape` as `npm run bench:real`, so simulated and real numbers compare directly.
 
@@ -298,8 +300,8 @@ Each step has a toggle so its effect can be shown.
    **5b. Stroke tracker** (motion model *stroke*, the app's default): velocity only exists inside a stroke, which starts on a sustained push and ends at exactly zero once the braking is over (see *Motion model*).
 6. **Deadzone** on tiny velocities.
 7. **Speed curve**: `gain = gMin + k·ln(1 + speed/v0)` px per metre.
-8. **Click freeze**: when a tap triggers, the cursor, velocity and position roll back 20 ms and hold for 80 ms.
-9. **Taps**: a 2nd-order 25 Hz high-pass on accel triggers detection. A 45 ms baseline-removed window yields 12 features (signed per-axis accel peaks, gyro peaks, RMS, impact size, duration, gyro/accel ratio). A trained model (logistic regression or nearest centroid) classifies it; there is no hand-written rule.
+8. **Click freeze**: when a tap triggers (legacy) or a click is accepted (click model: ~150 ms after the peak, so it rolls back past that delay), the cursor, velocity and position go back to 20 ms before the tap and hold for 80 ms.
+9. **Clicks**: with the click model (the app's source for live input) see Mouse clicks above. Legacy source: a 2nd-order 25 Hz high-pass on accel triggers detection. A 45 ms baseline-removed window yields 12 features (signed per-axis accel peaks, gyro peaks, RMS, impact size, duration, gyro/accel ratio). A trained model (logistic regression or nearest centroid) classifies it; there is no hand-written rule.
 
 Porting notes: the per-sample path does no allocation (except when a tap is classified). All state is fixed-size ring buffers, and all units are explicit. `PipelineConfig` maps directly to a C struct.
 
@@ -319,5 +321,5 @@ See the console output for the exact numbers. In summary:
 
 - An accelerometer can't tell constant velocity from rest. Very slow or very steady moves are shortened by the zero-velocity reset; for example, the "1 cm slow" stroke comes out about 15–20 % short.
 - With no pause at all, pure dead-reckoning error grows quickly: several cm to tens of cm over 6 s of nonstop vigorous motion with MPU-6050 noise and drift.
-- A fast flick (≳ 1 g, e.g. 3 cm in 0.12 s) sets off the tap detector, so the cursor freezes instead of moving. Tap detection doesn't yet tell flicks from finger taps.
+- With the legacy click source, a fast flick (≳ 1 g, e.g. 3 cm in 0.12 s) sets off the tap detector, so the cursor freezes instead of moving. The click model (the app's default for live input) looks at the quiet before the tap, so it does not have this problem as much.
 - If the gyro is not calibrated (MPU-6050 offsets up to ±20 °/s), the device is unusable. The ablation sweep makes this obvious.

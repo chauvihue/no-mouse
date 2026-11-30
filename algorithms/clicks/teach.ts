@@ -2,8 +2,10 @@
 // still hand and a moving hand adapt the trained model to this user and this session. The trained
 // model stays the prior; nothing here replaces it.
 //
-//   index / pinky centres   the class centres (in the side model's feature space) move towards the
-//                           user's own taps: (PRIOR_N x trained centre + sum of own taps) / (PRIOR_N + n)
+//   typical tap (ref)      relative models only (those with a ref): the median of the taught taps (both fingers) in the side features. The side model
+//                           works on feature - ref, so a harder or softer session shifts both fingers together.
+//   index / pinky centres   the class centres (relative features, so ref is not corrected twice) move towards
+//                           the user's own taps: (PRIOR_N x trained centre + sum of own taps) / (PRIOR_N + n)
 //   tap gate                the threshold is moved so that the user's softest tap passes with a margin
 //                           and the strongest non-tap seen while teaching is refused, within +/-GATE_MAX
 //   amplitude floor         0.6 x the softest tap, so a light pinky is not lost below the default floor
@@ -38,8 +40,14 @@ const mean = (v: number[]): number => v.reduce((s, x) => s + x, 0) / v.length;
 
 export function buildProfile(model: ClickModel, input: TeachInput): { profile: ClickProfile; summary: TeachSummary } {
   const feats = model.side.features;
-  const vec = (e: ClickEvent): number[] => feats.map((f) => e.features[f]);
+  const raw = (e: ClickEvent): number[] => feats.map((f) => e.features[f]);
+  const nSide = (side: Side): number => input.taps.filter((t) => t.side === side).length;
+  const median = (v: number[]): number => { const s = [...v].sort((a, b) => a - b); return s.length % 2 ? s[s.length >> 1] : 0.5 * (s[s.length / 2 - 1] + s[s.length / 2]); };
+  // only a relative model (it has a ref) uses the typical tap; it needs both fingers, else the median would be that of one finger only
+  const ref = model.side.ref && nSide('L') > 0 && nSide('R') > 0 ? feats.map((_, q) => median(input.taps.map((t) => raw(t.ev)[q]))) : undefined;
+  const vec = (e: ClickEvent): number[] => raw(e).map((v, q) => v - (ref ? ref[q] : 0));
   const centre = (side: Side, prior: number[]): number[] => {
+    if (model.side.ref && !ref) return prior;
     const xs = input.taps.filter((t) => t.side === side).map((t) => vec(t.ev));
     if (xs.length === 0) return prior;
     return prior.map((p, q) => (PRIOR_N * p + xs.reduce((s, x) => s + x[q], 0)) / (PRIOR_N + xs.length));
@@ -68,6 +76,7 @@ export function buildProfile(model: ClickModel, input: TeachInput): { profile: C
     return v.length ? mean(v) : null;
   };
   const profile: ClickProfile = { muL, muR, gateShift: theta - theta0, ampMinG };
+  if (ref) profile.ref = ref;
   return {
     profile,
     summary: {
@@ -89,5 +98,11 @@ export function parseProfile(raw: unknown, model: ClickModel): ClickProfile | nu
   const num = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
   if (!vecOk(r.muL) || !vecOk(r.muR)) return null;
   if (!num(r.gateShift, -GATE_MAX - 0.01, GATE_MAX + 0.01) || !num(r.ampMinG, MIN_AMP_G - 1e-9, AMP_MIN_G + 1e-9)) return null;
-  return { muL: r.muL, muR: r.muR, gateShift: r.gateShift, ampMinG: r.ampMinG };
+  // an absolute model (no ref in the model) takes full centres and no ref
+  if (!model.side.ref) return r.ref === undefined ? { muL: r.muL, muR: r.muR, gateShift: r.gateShift, ampMinG: r.ampMinG } : null;
+  // an old profile has no ref: its centres are in absolute features and do not fit the relative model, so
+  // only its gate shift and amplitude floor are kept (the model's own centres and ref are used)
+  if (r.ref === undefined) return { gateShift: r.gateShift, ampMinG: r.ampMinG };
+  if (!vecOk(r.ref)) return null;
+  return { muL: r.muL, muR: r.muR, ref: r.ref, gateShift: r.gateShift, ampMinG: r.ampMinG };
 }

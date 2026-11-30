@@ -5,6 +5,8 @@
 //   raw IMU ─► 1 calibration ─► 2 fusion ─► 3 gravity removal ─► 4 stillness/ZUPT
 //           ─► 5 integration (or 5b stroke tracker) ─► 6 deadzone ─► 7 speed curve ─► cursor
 //   raw accel ─► 9 tap detect + classify ─► click   (8 freezes the cursor around it)
+//   Two click sources (config.clickSource): 'model' = the streaming click detector of clicks/ (the model and
+//   profile picked in the app, ~150 ms after the tap), 'legacy' = the old high-pass threshold + TapClassifier.
 
 import type { PipelineConfig } from './config.ts';
 import { DEFAULT_PIPELINE_CONFIG, isAccelOnly } from './config.ts';
@@ -16,6 +18,8 @@ import { DEG, G, quatFromEuler, quatFromGravity, quatYaw, rotateToWorld } from '
 import type { Quat, Vec3 } from './shared/math.ts';
 import { TapClassifier, extractFeatures } from './taps/classifier.ts';
 import type { Finger } from './taps/classifier.ts';
+import { ClickEngine } from './clicks/engine.ts';
+import type { ClickEvent, ClickModel, ClickProfile } from './clicks/detector.ts';
 
 /** One IMU reading, MPU-6050 style units. */
 export interface ImuSample {
@@ -61,6 +65,8 @@ const RING = 512; // must exceed any window (in samples) used below
 export class Pipeline {
   cfg: PipelineConfig;
   readonly classifier = new TapClassifier();
+  /** Click source 'model': the live click detector (model + profile set with setClickModel). */
+  private clicks = new ClickEngine();
   readonly out: StepOutput;
 
   // state
@@ -174,6 +180,7 @@ export class Pipeline {
     this.hist.fill(0); this.frozenUntil = -1;
     this.hpState.fill(0); this.hpPrimed = false; this.rawRing.fill(0); this.runStart = 0;
     this.capturing = false; this.refractoryUntil = -1;
+    this.clicks.reset();
     this.stroke.reset();
     this.rtN = 0;
     this.segActive = false; this.segRestN = 0; this.segN = 0; this.segOverflow = false; this.segVx = 0; this.segVy = 0;
@@ -182,6 +189,16 @@ export class Pipeline {
     this.slideCalSum = 0; this.slideCalN = 0; this.slideThr = this.cfg.slideOnMg / 1000; this.sliding = false;
     this.out.phase = 'calibrating';
     this.out.calibProgress = 0;
+  }
+
+  /** Click source 'model': switch the click model and its Teach profile. Motion state is untouched; the detector restarts (new noise estimate). */
+  setClickModel(model: ClickModel | null | undefined, profile: ClickProfile | null = null): void {
+    this.clicks = new ClickEngine({ model, profile });
+  }
+
+  /** New Teach profile for the current model (the detector keeps running). */
+  setClickProfile(profile: ClickProfile | null): void {
+    this.clicks.setProfile(profile);
   }
 
   setCursor(x: number, y: number): void { this.cursor[0] = x; this.cursor[1] = y; }
@@ -206,6 +223,12 @@ export class Pipeline {
     o.t = s.t;
     o.tap = null;
     o.tapTriggered = false;
+    // click source 'model': every reading goes to the click detector (raw, as the click tester feeds it)
+    let clickEv: ClickEvent | null = null;
+    if (c.enableTaps && c.clickSource === 'model') {
+      if (this.clicks.det && this.clicks.det.fs !== fs) this.clicks.reset(); // the board rate changed
+      clickEv = this.clicks.feed(s, fs);
+    }
     // the tap high-pass runs from the very first sample so it is settled after calibration
     const hpMag = this.highpass(ax, ay, az);
     o.hpMag = hpMag;
@@ -343,7 +366,29 @@ export class Pipeline {
     const ri = (k % RING) * 6;
     this.rawRing[ri] = ax; this.rawRing[ri + 1] = ay; this.rawRing[ri + 2] = az;
     this.rawRing[ri + 3] = gx; this.rawRing[ri + 4] = gy; this.rawRing[ri + 5] = gz;
-    if (c.enableTaps && !this.capturing && k >= this.refractoryUntil && hpMag > c.tapThresholdG) {
+    // ───── 9b. Click from the model: it arrives ~150 ms after the tap peak ─────
+    if (clickEv) {
+      o.tapTriggered = true;
+      o.tap = {
+        tTrigger: clickEv.t, tClassified: s.t,
+        finger: clickEv.side === 'L' ? 'index' : 'pinky',
+        confidence: clickEv.prob, pIndex: clickEv.side === 'L' ? clickEv.prob : 1 - clickEv.prob,
+        features: [], peakG: clickEv.peakG,
+      };
+      // ───── 8. Click freeze, backwards: put the cursor back to just before the peak and hold it ─────
+      if (c.enableClickFreeze) {
+        const late = Math.max(0, Math.round((s.t - clickEv.t) * fs)); // samples since the peak (~150 ms)
+        const back = Math.min(late + this.ms2n(c.freezePreMs), k - this.runStart);
+        if (back >= 1) {
+          const hi = ((k - back) % RING) * 6;
+          this.vel[0] = this.hist[hi]; this.vel[1] = this.hist[hi + 1];
+          this.pos[0] = this.hist[hi + 2]; this.pos[1] = this.hist[hi + 3];
+          this.cursor[0] = this.hist[hi + 4]; this.cursor[1] = this.hist[hi + 5];
+        }
+        this.frozenUntil = k + this.ms2n(c.freezePostMs);
+      }
+    }
+    if (c.enableTaps && c.clickSource === 'legacy' && !this.capturing && k >= this.refractoryUntil && hpMag > c.tapThresholdG) {
       this.capturing = true;
       this.capTrigger = k;
       this.capTTrigger = s.t;
