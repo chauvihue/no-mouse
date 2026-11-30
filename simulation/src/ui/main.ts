@@ -2,7 +2,7 @@ import './style.css';
 import { addInfo, initInfo } from './info.ts';
 import { APP_PIPELINE_CONFIG, DEFAULT_PIPELINE_CONFIG, PIPELINE_STEPS } from '../../../algorithms/config.ts';
 import type { ClickSource } from '../../../algorithms/config.ts';
-import type { ClickModel } from '../../../algorithms/clicks/detector.ts';
+import type { AnyClickModel } from '../../../algorithms/clicks/engine.ts';
 import type { FusionMode, MotionModel, PipelineConfig, StepKey, ClassifierKind } from '../../../algorithms/config.ts';
 import type { StrokePhase } from '../../../algorithms/motion/stroke.ts';
 import type { Finger, LabeledFeatures } from '../../../algorithms/taps/classifier.ts';
@@ -103,7 +103,7 @@ let replay: { data: ReplayData; idx: number; playing: boolean; tracker: TapTrack
 const link = new SerialImuLink();
 const clickTest = new ClickTester(); // Live IMU card's "Click tester" (src/ui/clicktest.ts)
 // The tester's Model select and Teach profile drive the mouse's clicks too: the pipeline gets them as they change.
-let mouseClickModel: ClickModel | null = null;
+let mouseClickModel: AnyClickModel | null = null;
 clickTest.onChoice = (model, profile) => {
   if (model !== mouseClickModel) { mouseClickModel = model; session.pipe.setClickModel(model, profile); } // new detector, motion untouched
   else session.pipe.setClickProfile(profile);
@@ -324,15 +324,19 @@ function toggleRecording(guided: GuideScript | null = null): void {
     const mode = `${$<HTMLSelectElement>('fusionMode').selectedOptions[0]?.textContent ?? P().fusionMode}, ${$<HTMLSelectElement>('motionModel').selectedOptions[0]?.textContent ?? P().motionModel}`;
     const cal = `accel cal: bias [${P().accelBias.map(v => (v * 1000).toFixed(1)).join(', ')}] mg, scale [${P().accelScale.map(v => (v * 100).toFixed(2)).join(', ')}] %`;
     const meta = `${new Date().toISOString()} · input: ${source === 'live' ? 'live IMU' : source === 'replay' ? 'replayed file' : 'simulation'} · cursor mode: ${mode} · ${P().sampleRateHz} Hz · ${cal}`;
+    const info = {
+      sensor: source === 'live' ? 'MPU-6050 ±8 g ±1000 dps 1 kHz, sensor upside down on top of wrist' : source === 'replay' ? 'replayed file' : 'simulated sensor',
+      notes: $<HTMLInputElement>('recNotes').value,
+    };
     if (guided) {
       const started = new Date();
       const take = nextTake(guided.id);
       guidedRun = { script: guided, take, started };
       const note = `${guided.note} · script ${guided.id} · take ${String(take).padStart(2, '0')} · started ${localStamp(started, ' ')} (local)`;
-      sessionRec.start(meta, note, guided.steps);
+      sessionRec.start(meta, note, guided, { ...info, take, started });
     } else {
       guidedRun = null;
-      sessionRec.start(meta);
+      sessionRec.start(meta, '', null, info);
     }
   } else {
     stopAndSave(true); // a manual stop during a guided run counts as aborted

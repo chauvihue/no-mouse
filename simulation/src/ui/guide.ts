@@ -1,13 +1,14 @@
 // Guided recording: a timed on-screen script that tells the user what to do while the live
 // IMU is recorded. Three scripts: "panning" (slide between two marks 10 cm apart, with pauses),
-// "clicks" (hand stays on the paper, tap index = left click or pinky = right click) and "clicks2"
-// (clicks v2: firm and soft taps in shuffled order, plus labelled non-click motions as negatives).
+// "clicks" (hand stays on the paper, tap index = left click or pinky = right click), "clicks2"
+// (clicks v2: firm and soft taps in shuffled order, plus labelled non-click motions as negatives) and
+// "clicks3" (clicks v3: real-use clicks: tap shortly after a motion stops, while moving, soft/firm, light pinky).
 // Every recorded sample is labelled with the step active when it was processed.
 //
 // All times are measured from one performance.now() reference: the countdown starts at the
 // button click and every step boundary is an offset from the end of the countdown.
 
-export type ScriptId = 'panning' | 'clicks' | 'clicks2';
+export type ScriptId = 'panning' | 'clicks' | 'clicks2' | 'clicks3';
 export type StepKind = 'still' | 'move' | 'pause' | 'tilt' | 'click' | 'neg';
 
 export interface GuideStep {
@@ -20,10 +21,14 @@ export interface GuideStep {
   n: number;         // index within the section (1..of); for pauses/rest, the one they follow
   of: number;        // how many in the section
   text: string;
+  head?: string;     // overrides the small heading line
+  big?: string;      // overrides the big cue text of a click step
+  noPace?: boolean;  // move step without the pacing dot
 }
 
 export interface GuideScript {
   id: ScriptId;
+  version: number;       // bump when the steps or their timing change (written to the CSV header)
   label: string;
   note: string;          // '#' comment line written at the top of a guided CSV
   steps: GuideStep[];
@@ -65,15 +70,94 @@ export function guideFileName(id: ScriptId, take: number, started: Date, aborted
   return `${id}_take${String(take).padStart(2, '0')}_${localStamp(started)}${aborted ? '_aborted' : ''}.csv`;
 }
 
+// ── plain-English labels: what the person should do and what the mouse should do ─────────────
+// Derived only from a step's kind/section/dir/click (the same fields the CSV guide_* columns hold),
+// so old recordings can be labelled from their own columns. No commas: the CSVs are split on ','.
+export interface StepLabel { intent: string; expect: string }
+type LabelFields = Pick<GuideStep, 'kind' | 'section' | 'dir' | 'click'>;
+const FINGER_OF: Record<'L' | 'R', string> = { L: 'index', R: 'pinky' };
+const BUTTON_OF: Record<'L' | 'R', string> = { L: 'left click', R: 'right click' };
+const waitOf = (section: string): string => section.replace(/^settle-.*-/, '');
+const motionOf = (section: string): string => section.replace(/^settle-/, '').replace(/-[0-9.]+$/, '');
+
+const NEG_LABEL: Record<string, StepLabel> = {
+  lift: { intent: 'lift hand about 5 cm and put down', expect: 'no click' },
+  slide: { intent: 'slide about 10 cm with no tap', expect: 'cursor moves ~10 cm and no click' },
+  rotate: { intent: 'rotate wrist left and right with no tap', expect: 'no click' },
+  palm: { intent: 'tap desk once with palm (not a click)', expect: 'no click' },
+  thumb: { intent: 'tap desk once with thumb (not a click)', expect: 'no click' },
+  otherfinger: { intent: 'tap desk once with middle or ring finger (not a click)', expect: 'no click' },
+  pan: { intent: 'pan normally with no clicks', expect: 'cursor follows hand and no click' },
+  'move-stop': { intent: 'move to a spot and stop with no tap', expect: 'cursor stops and no click' },
+};
+const SETTLE_MOVE: Record<string, StepLabel> = {
+  'slide-left': { intent: 'slide left', expect: 'cursor moves left' },
+  'slide-right': { intent: 'slide right', expect: 'cursor moves right' },
+  lift: { intent: 'lift hand and put down', expect: 'no click' },
+  rotate: { intent: 'rotate wrist and back', expect: 'no click' },
+  palm: { intent: 'put palm on desk', expect: 'no click' },
+};
+
+/** `prev` is the step before this one (a pause or a v3 sliding step reads differently after a move or a tap). */
+export function describeStep(script: ScriptId, st: LabelFields, prev?: Partial<LabelFields>): StepLabel {
+  const { kind, section, dir, click } = st;
+  const side = dir > 0 ? 'right' : 'left';
+  let r: StepLabel;
+  switch (kind) {
+    case 'click': {
+      const how = section === 'soft' ? ' soft' : section === 'firm' ? ' firm' : section === 'light-pinky' ? ' light' : '';
+      const when = section === 'while-moving' ? ' while sliding' : section.startsWith('settle-') ? ` (${waitOf(section)} s after stopping)` : '';
+      r = { intent: `tap ${FINGER_OF[click as 'L' | 'R']}${how}${when}`, expect: BUTTON_OF[click as 'L' | 'R'] };
+      break;
+    }
+    case 'move':
+      if (script === 'panning') r = { intent: `slide ${side} 10 cm (${section.replace('-', ' ')})`, expect: `cursor moves ${side} ~10 cm` };
+      else if (section === 'while-moving') {
+        r = prev?.kind === 'click' ? { intent: 'keep sliding slowly', expect: `cursor keeps moving ${side}` }
+          : { intent: `slide slowly ${side}`, expect: `cursor moves ${side}` };
+      } else r = SETTLE_MOVE[motionOf(section)] ?? { intent: `move (${section})`, expect: 'unknown' };
+      break;
+    case 'still':
+      if (section.startsWith('settle-')) r = { intent: `stop and hold still (${waitOf(section)} s)`, expect: 'cursor stops' };
+      else if (section === 'intro') r = { intent: 'hold still and read the next part', expect: 'nothing' };
+      else if (section === 'end') r = { intent: 'hold still (finishing)', expect: 'nothing' };
+      else if (script === 'panning') r = { intent: section === 'start' ? 'hold still on the left mark' : 'rest on the left mark', expect: 'nothing' };
+      else r = { intent: 'rest and keep the hand still', expect: 'nothing' };
+      break;
+    case 'pause':
+      if (script === 'panning' && prev?.kind === 'move') r = { intent: `hold still on the ${prev.dir! > 0 ? 'right' : 'left'} mark`, expect: 'cursor stops' };
+      else if (script === 'panning') r = { intent: 'hold still on the mark', expect: 'cursor stops' };
+      else if (section === 'while-moving') r = { intent: 'stop and keep the hand still', expect: 'cursor stops' };
+      else r = { intent: 'relax and keep the hand still', expect: 'no click' };
+      break;
+    case 'tilt':
+      r = { intent: 'rock the wrist slowly with no sliding', expect: 'cursor stays put' };
+      break;
+    default:
+      r = NEG_LABEL[section] ?? { intent: `no-tap motion (${section})`, expect: 'no click' };
+  }
+  return { intent: r.intent.replace(/,/g, ' '), expect: r.expect.replace(/,/g, ' ') };
+}
+
+/** The step column of a segment line: the kind, plus its index for moves / clicks / no-tap motions. */
+export function stepName(kind: StepKind, n: number): string {
+  return kind === 'move' || kind === 'click' || kind === 'neg' ? `${kind} ${n}` : kind;
+}
+
+/** Labels for every step of a script, in order. */
+export function scriptLabels(sc: GuideScript): StepLabel[] {
+  return sc.steps.map((s, i) => describeStep(sc.id, s, sc.steps[i - 1]));
+}
+
 function step(p: Partial<GuideStep> & Pick<GuideStep, 'kind' | 'section' | 'seconds' | 'text'>): GuideStep {
   return { dir: 0, click: '', unit: 'move', n: 0, of: 0, ...p };
 }
 
-function makeScript(id: ScriptId, label: string, note: string, steps: GuideStep[]): GuideScript {
+function makeScript(id: ScriptId, version: number, label: string, note: string, steps: GuideStep[]): GuideScript {
   const starts: number[] = [];
   let total = 0;
   for (const s of steps) { starts.push(total); total += s.seconds * 1000; }
-  return { id, label, note, steps, starts, totalMs: total };
+  return { id, version, label, note, steps, starts, totalMs: total };
 }
 
 // ── panning v1 ──────────────────────────────────────────────────────────────
@@ -202,16 +286,133 @@ function clicks2Steps(): GuideStep[] {
   ];
 }
 
+// ── clicks v3 ───────────────────────────────────────────────────────────────
+// Real-use clicks: the tap comes shortly after a motion stops, or while moving. Labels (CSV columns):
+//   guide_step  start/end/intro 'still'; 'move' = motion cue; 'still' = the stop wait; 'click' = the tap window (guide_click L/R);
+//               'pause' = rest; 'neg' = no-tap motion (negative)
+//   guide_section  settle-<motion>-<wait s> (section 1), while-moving, firm, soft, light-pinky, pan, move-stop
+//   guide_move  item index within its section; guide_dir -1/+1 for slides
+// The tap window starts after the motion step and the wait are over. Finger order is shuffled with a seed from the take number.
+const V3_TAP_S = 1.2;
+const V3_REST_S = 2.0;      // rest after a settle tap
+const V3_ISO_REST_S = 2.0;  // rest after an isolated tap (so the next one comes after normal stillness)
+const V3_WAITS = [0.3, 1, 3];
+const V3_MOTIONS: { id: string; name: string; text: string; seconds: number; dir: 1 | -1 | 0 }[] = [
+  { id: 'slide-left', name: 'slide left', text: 'Slide left', seconds: 1.0, dir: -1 },
+  { id: 'slide-right', name: 'slide right', text: 'Slide right', seconds: 1.0, dir: 1 },
+  { id: 'lift', name: 'lift and put down', text: 'Lift, put down', seconds: 1.2, dir: 0 },
+  { id: 'rotate', name: 'rotate wrist and back', text: 'Rotate wrist, back', seconds: 1.2, dir: 0 },
+  { id: 'palm', name: 'palm on desk', text: 'Palm on desk', seconds: 1.0, dir: 0 },
+];
+const V3_WHILE_N = 6;
+const V3_SOFTFIRM_N = 12;
+const V3_LIGHT_N = 6;
+const V3_PAN_S = 20;
+const V3_MOVESTOP_N = 5;
+const V3_MOVESTOP_S = 2;
+const FINGER: Record<'L' | 'R', string> = { L: 'index', R: 'pinky' };
+
+function shuffled<T>(items: T[], seed: number): T[] {
+  const a = [...items];
+  const rnd = seededRandom(seed);
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function v3Intro(head: string, text: string): GuideStep {
+  return step({ kind: 'still', section: 'intro', seconds: 3, head, text });
+}
+
+function clicks3Steps(take: number): GuideStep[] {
+  const seed = (k: number): number => take * 100 + k;
+  const out: GuideStep[] = [step({ kind: 'still', section: 'start', seconds: 3, text: 'Rest your hand still' })];
+
+  // 1. move, stop, tap
+  out.push(v3Intro('1 · MOVE, STOP, TAP', 'Move, stop, then tap when told'));
+  const total1 = V3_MOTIONS.length * V3_WAITS.length * 2;
+  let n = 0;
+  for (const m of V3_MOTIONS) {
+    for (const w of V3_WAITS) {
+      const order = shuffled<'L' | 'R'>(['L', 'R'], seed(1 + n));
+      for (const c of order) {
+        n++;
+        const section = `settle-${m.id}-${w}`;
+        const head = `1 · ${m.name} · wait ${w} s · ${n} / ${total1}`;
+        const base = { section, n, of: total1, head, unit: 'click' as const };
+        out.push(step({ ...base, kind: 'move', seconds: m.seconds, dir: m.dir, noPace: true, text: m.text }));
+        out.push(step({ ...base, kind: 'still', seconds: w, text: w < 0.5 ? 'Stop (tap right away)' : 'Stop' }));
+        out.push(step({ ...base, kind: 'click', seconds: V3_TAP_S, click: c, text: `TAP ${FINGER[c]}`, big: `TAP ${FINGER[c]}` }));
+        out.push(step({ ...base, kind: 'pause', seconds: V3_REST_S, text: 'Relax, hand still' }));
+      }
+    }
+  }
+
+  // 2. tap while moving: slow sweeps left/right, one tap cue in each
+  out.push(v3Intro('2 · TAP WHILE MOVING', 'Keep sliding slowly, tap when told'));
+  const sides = shuffled<'L' | 'R'>(['L', 'L', 'L', 'R', 'R', 'R'], seed(50));
+  sides.forEach((c, k) => {
+    const dir: 1 | -1 = k % 2 === 0 ? 1 : -1;
+    const base = { section: 'while-moving', n: k + 1, of: V3_WHILE_N, dir, unit: 'click' as const, head: `2 · tap while moving · ${k + 1} / ${V3_WHILE_N}` };
+    out.push(step({ ...base, kind: 'move', seconds: 1.2, noPace: true, text: dir > 0 ? 'Slide slowly right' : 'Slide slowly left' }));
+    out.push(step({ ...base, kind: 'click', seconds: V3_TAP_S, click: c, text: `TAP ${FINGER[c]}, keep sliding`, big: `TAP ${FINGER[c]}` }));
+    out.push(step({ ...base, kind: 'move', seconds: 0.8, noPace: true, text: 'Keep sliding' }));
+  });
+  out.push(step({ kind: 'pause', section: 'while-moving', seconds: V3_ISO_REST_S, unit: 'click', n: V3_WHILE_N, of: V3_WHILE_N, head: '2 · tap while moving', text: 'Stop, hand still' }));
+
+  // 3. soft and firm, isolated taps
+  out.push(v3Intro('3 · SOFT AND FIRM', 'Tap soft or firm as told'));
+  const combos: { f: 'firm' | 'soft'; c: 'L' | 'R' }[] = [];
+  for (const f of ['firm', 'soft'] as const) for (const c of ['L', 'R'] as const) for (let k = 0; k < V3_SOFTFIRM_N / 4; k++) combos.push({ f, c });
+  shuffled(combos, seed(60)).forEach(({ f, c }, k) => {
+    const base = { section: f, n: k + 1, of: V3_SOFTFIRM_N, unit: 'click' as const, head: `3 · ${f} · ${k + 1} / ${V3_SOFTFIRM_N}` };
+    out.push(step({ ...base, kind: 'click', seconds: V3_TAP_S, click: c, text: `${f} TAP ${FINGER[c]}`, big: `${f} · TAP ${FINGER[c]}` }));
+    out.push(step({ ...base, kind: 'pause', seconds: V3_ISO_REST_S, text: 'Relax, hand still' }));
+  });
+
+  // 4. light pinky
+  out.push(v3Intro('4 · LIGHT PINKY', 'Pinky close to the desk, tap lightly'));
+  for (let k = 1; k <= V3_LIGHT_N; k++) {
+    const base = { section: 'light-pinky', n: k, of: V3_LIGHT_N, unit: 'click' as const, head: `4 · light pinky · ${k} / ${V3_LIGHT_N}` };
+    out.push(step({ ...base, kind: 'click', seconds: V3_TAP_S, click: 'R', text: 'light TAP pinky', big: 'light · TAP pinky' }));
+    out.push(step({ ...base, kind: 'pause', seconds: V3_ISO_REST_S, text: 'Relax, hand still' }));
+  }
+
+  // 5. no taps at all: normal panning, then move-and-stop
+  out.push(v3Intro('5 · JUST PAN', 'No taps: pan, then move and stop'));
+  out.push(step({ kind: 'neg', section: 'pan', seconds: V3_PAN_S, n: 1, of: 1, head: '5 · pan, no taps', text: 'Pan normally, NO taps' }));
+  for (let k = 1; k <= V3_MOVESTOP_N; k++) {
+    out.push(step({ kind: 'neg', section: 'move-stop', seconds: V3_MOVESTOP_S, n: k, of: V3_MOVESTOP_N, head: `5 · move, stop, no tap · ${k} / ${V3_MOVESTOP_N}`, text: 'Move to a spot and stop, NO tap' }));
+  }
+
+  out.push(step({ kind: 'still', section: 'end', seconds: 3, text: 'Hold still, finishing' }));
+  return out;
+}
+
+/** The script for `id`; clicks v3 is built per take number (its shuffles are seeded by the take). */
+export function scriptFor(id: ScriptId, take: number): GuideScript {
+  return id === 'clicks3' ? buildClicks3(take) : GUIDE_SCRIPTS[id];
+}
+
+function buildClicks3(take: number): GuideScript {
+  return makeScript('clicks3', 3, 'Clicks v3 (real use: tap after a move, while moving)',
+    `# guide: clicks v3, tap ${V3_TAP_S} s after motion+wait: ${V3_MOTIONS.map(m => m.id).join('/')} x waits ${V3_WAITS.join('/')} s x L/R (fingers shuffled, seed ${take * 100}+), while-moving ${V3_WHILE_N}, firm/soft ${V3_SOFTFIRM_N}, light-pinky ${V3_LIGHT_N}, then no-tap negatives pan ${V3_PAN_S} s and move-stop x${V3_MOVESTOP_N} (guide_step neg); section settle-<motion>-<wait>`,
+    clicks3Steps(take));
+}
+
 export const GUIDE_SCRIPTS: Record<ScriptId, GuideScript> = {
-  panning: makeScript('panning', 'Panning (L/R, 4 speeds)',
+  panning: makeScript('panning', 1, 'Panning (L/R, 4 speeds)',
     `# guide: panning v1, 10 cm, moves ${SPEEDS.map(s => `${s.name} ${s.move}`).join('/')} s, pause ${PAUSE_S} s, rest ${REST_S} s`,
     panningSteps()),
-  clicks: makeScript('clicks', 'Clicks (index = left, pinky = right)',
+  clicks: makeScript('clicks', 1, 'Clicks (index = left, pinky = right)',
     `# guide: clicks v1, hand still on the paper, tap ${CLICK_S} s, pause ${CLICK_PAUSE_S} s, rest ${REST_S} s, left ${CLICKS_PER_SECTION} L, right ${CLICKS_PER_SECTION} R, mixed ${MIXED_CLICKS / 2} L + ${MIXED_CLICKS / 2} R shuffled (seed 1)`,
     clicksSteps()),
-  clicks2: makeScript('clicks2', 'Clicks v2 (firm + soft taps, non-click motions)',
+  clicks2: makeScript('clicks2', 2, 'Clicks v2 (firm + soft taps, non-click motions)',
     `# guide: clicks v2, hand still on the paper, tap ${CLICK_S} s, pause ${CLICK_PAUSE_S} s, firm ${V2_FIRM} shuffled (seed 11), soft ${V2_SOFT} shuffled (seed 12), then non-click motions ${NEG_MOTIONS.map(m => m.section).join('/')} x${V2_NEG_N} labelled guide_step neg, rest 8 s`,
     clicks2Steps()),
+  clicks3: buildClicks3(1),
 };
 
 /** Index of the step active at `relMs` after the countdown ended, or -1 outside the script. */
@@ -266,6 +467,7 @@ function panelOf(s: GuideStep): View['panel'] {
 }
 
 function headLabel(s: GuideStep): string {
+  if (s.head) return s.head;
   const sec = s.section.toUpperCase();
   const unit = s.unit;
   if (s.kind === 'move' || s.kind === 'click' || s.kind === 'neg') return `${sec} · ${s.kind === 'neg' ? 'no tap' : unit} ${s.n} / ${s.of}`;
@@ -355,7 +557,8 @@ export class PanningGuide {
   /** Starts the countdown of the selected script; recording and the script begin when it ends. Must run from a click (AudioContext). */
   start(): void {
     if (this.run || !this.available) return;
-    const script = this.selected;
+    const sel = this.selected;
+    const script = scriptFor(sel.id, nextTake(sel.id));
     const t0 = performance.now();
     const r: Run = {
       script,
@@ -457,10 +660,10 @@ export class PanningGuide {
     this.show({
       panel: panelOf(s),
       head: headLabel(s),
-      text: isClick ? `${s.section === 'soft' ? 'SOFT · ' : ''}${CLICK_BIG[s.click as 'L' | 'R']}` : s.text,
+      text: isClick ? s.big ?? `${s.section === 'soft' ? 'SOFT · ' : ''}${CLICK_BIG[s.click as 'L' | 'R']}` : s.text,
       time: (stepMs - inStep) / 1000,
       next: `Next: ${i + 1 < sc.steps.length ? sc.steps[i + 1].text : 'end of script'}`,
-      pace: s.kind === 'move' ? (s.dir > 0 ? p : 1 - p) : null,
+      pace: s.kind === 'move' && !s.noPace ? (s.dir > 0 ? p : 1 - p) : null,
       overall: rel / sc.totalMs,
     });
   }

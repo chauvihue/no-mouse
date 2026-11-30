@@ -259,6 +259,8 @@ button.i:hover:not(:disabled), button.i[aria-expanded="true"] { color: var(--acc
 .recpanel .hint { margin: 0; }
 .rec-mode { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .rec-lab { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12.5px; }
+.rec-notes { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.rec-notes input { flex: 1; min-width: 0; font-size: 12.5px; }
 .recsec { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
 .recsec label:not(.chk) { display: flex; flex-wrap: wrap; }
 .recsec select { min-width: 0; flex: 1; max-width: 100%; }

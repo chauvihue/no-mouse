@@ -19,7 +19,8 @@ import type { Quat, Vec3 } from './shared/math.ts';
 import { TapClassifier, extractFeatures } from './taps/classifier.ts';
 import type { Finger } from './taps/classifier.ts';
 import { ClickEngine } from './clicks/engine.ts';
-import type { ClickEvent, ClickModel, ClickProfile } from './clicks/detector.ts';
+import type { AnyClickModel } from './clicks/engine.ts';
+import type { ClickEvent, ClickProfile } from './clicks/detector.ts';
 
 /** One IMU reading, MPU-6050 style units. */
 export interface ImuSample {
@@ -192,7 +193,7 @@ export class Pipeline {
   }
 
   /** Click source 'model': switch the click model and its Teach profile. Motion state is untouched; the detector restarts (new noise estimate). */
-  setClickModel(model: ClickModel | null | undefined, profile: ClickProfile | null = null): void {
+  setClickModel(model: AnyClickModel | null | undefined, profile: ClickProfile | null = null): void {
     this.clicks = new ClickEngine({ model, profile });
   }
 

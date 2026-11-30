@@ -3,6 +3,8 @@
 import type { ImuSample, StepOutput } from '../../../algorithms/pipeline.ts';
 import type { Finger } from '../../../algorithms/taps/classifier.ts';
 import type { GuideStep } from './guide.ts';
+import { scriptLabels, stepName } from './guide.ts';
+import type { GuideScript, StepLabel } from './guide.ts';
 
 /** Rolling recorder of the raw IMU stream (+ truth / estimate) for export. */
 export class Recorder {
@@ -54,6 +56,7 @@ export class SessionRecorder {
     'lin_x_ms2', 'lin_y_ms2', 'vel_x_ms', 'vel_y_ms', 'pos_x_m', 'pos_y_m',
     'cursor_x_px', 'cursor_y_px', 'still', 'frozen', 'tap_detected',
     'guide_section', 'guide_step', 'guide_move', 'guide_dir', 'guide_click',
+    'intent', 'expect',
   ];
   private static readonly NUM = 18; // numeric columns after t (tap_detected is text)
   private static readonly CHUNK = 10000;
@@ -66,15 +69,20 @@ export class SessionRecorder {
   private meta = '';
   private note = '';
   private steps: GuideStep[] = []; // the guided script that was run (indexes the guide column)
+  private labels: StepLabel[] = [];  // intent / expect of each step
+  private info: RecInfo = { script: null, take: null, started: new Date(), sensor: '', notes: '' };
   rows = 0;
   recording = false;
 
   constructor(maxSeconds = 600, rateHz = 1000) { this.maxRows = maxSeconds * rateHz; }
 
-  /** `note` is an extra comment line for the header; `steps` is the guided script behind the guide column. */
-  start(meta: string, note = '', steps: GuideStep[] = []): void {
+  /** `note` is an extra comment line for the header; `script` is the guided script behind the guide column (null for free recordings). */
+  start(meta: string, note = '', script: GuideScript | null = null, info: Partial<RecInfo> = {}): void {
     this.t = []; this.d = []; this.g = []; this.taps.clear();
-    this.rows = 0; this.meta = meta; this.note = note; this.steps = steps; this.recording = true;
+    this.rows = 0; this.meta = meta; this.note = note; this.recording = true;
+    this.steps = script?.steps ?? [];
+    this.labels = script ? scriptLabels(script) : [];
+    this.info = { script, take: null, started: new Date(), sensor: '', notes: '', ...info };
   }
 
   stop(): void { this.recording = false; }
@@ -101,12 +109,14 @@ export class SessionRecorder {
     this.rows++;
   }
 
-  /** The CSV, built in pieces so a long session doesn't need one giant string. */
+  /** The CSV, built in pieces so a long session doesn't need one giant string. The header (metadata and segment table) comes first. */
   toBlob(): Blob {
     const parts: string[] = [
-      `# Wrist Mouse Lab session · ${this.meta}\n` + (this.note ? `${this.note}\n` : ''),
+      `# Wrist Mouse Lab session · ${this.meta}\n` + (this.note ? `${this.note}\n` : '') + this.labelHeader(),
       SessionRecorder.COLUMNS.join(',') + '\n',
     ];
+    const noLabel: StepLabel = this.info.script
+      ? { intent: 'outside script', expect: 'unknown' } : { intent: 'free (no script)', expect: 'unknown' };
     const C = SessionRecorder.CHUNK, N = SessionRecorder.NUM;
     const f = (v: number, digits: number) => (Number.isFinite(v) ? v.toFixed(digits) : '');
     for (let ci = 0; ci * C < this.rows; ci++) {
@@ -120,12 +130,69 @@ export class SessionRecorder {
           f(d[o + 12], 5), f(d[o + 13], 5), f(d[o + 14], 1), f(d[o + 15], 1), d[o + 16], d[o + 17],
           this.taps.get(ci * C + ri) ?? '',
           ...guideCells(this.g[ci][ri] === SessionRecorder.NO_STEP ? undefined : this.steps[this.g[ci][ri]]),
+          ...labelCells(this.labels[this.g[ci][ri]] ?? noLabel),
         ].join(','));
       }
       parts.push(lines.join('\n') + '\n');
     }
     return new Blob(parts, { type: 'text/csv' });
   }
+
+  /** Metadata lines and the segment table: one `# seg` line per guided step that was reached. */
+  private labelHeader(): string {
+    const n = this.rows, C = SessionRecorder.CHUNK;
+    const tAt = (k: number) => this.t[Math.floor(k / C)][k % C];
+    const gAt = (k: number) => this.g[Math.floor(k / C)][k % C];
+    const t0 = n ? tAt(0) : 0, t1 = n ? tAt(n - 1) : 0;
+    const rate = n > 1 && t1 > t0 ? (n - 1) / (t1 - t0) : NaN;
+    const one = (v: string) => v.replace(/[\r\n]+/g, ' ').trim();
+    const sc = this.info.script;
+    const out = [
+      `# script: ${sc ? sc.id : 'free'}`,
+      `# script_version: ${sc ? sc.version : 'n/a'}`,
+      `# take: ${this.info.take === null ? 'n/a' : String(this.info.take).padStart(2, '0')}`,
+      `# recorded: ${localDateTime(this.info.started)} (local)`,
+      `# board_rate_hz: ${Number.isFinite(rate) ? rate.toFixed(1) : 'n/a'}`,
+      `# sensor: ${one(this.info.sensor) || 'n/a'}`,
+      `# notes: ${one(this.info.notes)}`,
+    ];
+    const seg = (a: number, b: number, section: string, step: string, l: StepLabel) =>
+      out.push(`# seg,${a.toFixed(3)},${b.toFixed(3)},${section},${step},${l.intent},${l.expect}`);
+    if (!sc) {
+      if (n) seg(0, t1 - t0, 'free', 'free', { intent: 'free (no script)', expect: 'unknown' });
+    } else {
+      for (let k = 0; k < n;) {
+        const g = gAt(k);
+        let e = k + 1;
+        while (e < n && gAt(e) === g) e++;
+        const a = tAt(k) - t0, b = (e < n ? tAt(e) : t1) - t0;
+        const st = this.steps[g];
+        if (st) seg(a, b, st.section, stepName(st.kind, st.n), this.labels[g]);
+        else seg(a, b, 'none', 'outside', { intent: 'outside script', expect: 'unknown' });
+        k = e;
+      }
+    }
+    return out.join('\n') + '\n';
+  }
+}
+
+export interface RecInfo {
+  script: GuideScript | null;
+  take: number | null;
+  started: Date;
+  sensor: string;
+  notes: string;
+}
+
+/** YYYY-MM-DD HH:MM:SS in local time. */
+function localDateTime(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+/** intent, expect: plain-English cells (no commas). */
+function labelCells(l: StepLabel): string[] {
+  return [l.intent, l.expect];
 }
 
 /**

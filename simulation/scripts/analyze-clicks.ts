@@ -84,7 +84,7 @@ function loadTake(path: string): Take {
   const cMove = col('guide_move');
   const cClick = col('guide_click');
 
-  const rows = lines.slice(hdrAt + 1).filter((l) => l.length > 0);
+  const rows = lines.slice(hdrAt + 1).filter((l) => l.length > 0 && !l.startsWith('#'));
   const N = rows.length;
   const T = new Float64Array(N);
   const SIG: Record<string, Float64Array> = {};

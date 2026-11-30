@@ -23,5 +23,5 @@ export const TILT_REF_MODEL: ClickModel = {
     cov: [0.1839922, 0.001118535, 0.001118535, 0.01161237],
     ref: [-1.136915, 0.2540517],
   },
-  trainedOn: ["clicks2_take01_2026-11-27_18-53-10","clicks2_take01_2026-11-28_12-18-03","clicks_take01_2026-11-27_13-58-32","clicks_take02_2026-11-27_14-05-43","panning_take01_2026-11-27_13-52-33","panning_take02_2026-11-27_13-55-28"],
+  trainedOn: ["clicks2_take01_2026-11-27_18-53-10","clicks2_take02_2026-11-28_12-18-03","clicks_take01_2026-11-27_13-58-32","clicks_take02_2026-11-27_14-05-43","panning_take01_2026-11-27_13-52-33","panning_take02_2026-11-27_13-55-28"],
 };

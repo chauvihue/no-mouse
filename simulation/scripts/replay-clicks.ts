@@ -2,7 +2,8 @@
 //
 // Run:  npm run replay:clicks
 //
-// Checks 1-7 run once for every click model in algorithms/clicks/models (check names carry the model id).
+// Checks 1-7 run once for every click model in algorithms/clicks/models (check names carry the model id). The "first" model
+// (the 27 Nov pm detector behind legacy-first/adapter.ts) has no tap model, side model or Teach: it skips 6, 7 and 9 and gets 8b.
 //
 // The live path is: serial text -> SerialStreamParser (src/ui/serial.ts) -> queue -> liveFrame's rate probe
 // and per-reading loop (src/ui/main.ts, copied below: 16 readings measure the board rate, the rest are
@@ -22,6 +23,7 @@
 //      works; the model's tap-gate features, tilt included, are all computed and finite on every candidate
 //   8  (original only) the "original" model gives exactly the events the Nov 27 code gave on the click takes
 //      (count, finger sequence, sum of times: numbers taken from the code before the tilt gate and relative side)
+//   8b (first only) the "first" model gives exactly the events the first detector (commit 3bd774f) gave on the click takes
 //   10 the whole mouse pipeline (clickSource 'model', as the app runs it) gives the same clicks as the detector alone
 //      (those after its own calibration), with the right sides, and the cursor does not move because of a click
 //   9  a profile taught on a relative model does not load for an absolute one, and the other way round
@@ -31,7 +33,8 @@ import { fileURLToPath } from 'node:url';
 import { SerialStreamParser } from '../src/ui/serial.ts';
 import { ClickDetector } from '../../algorithms/clicks/detector.ts';
 import type { ClickEvent, ClickProfile, ImuReading, Side } from '../../algorithms/clicks/detector.ts';
-import { ClickEngine } from '../../algorithms/clicks/engine.ts';
+import { ClickEngine, createClickDetector, isFirstModel } from '../../algorithms/clicks/engine.ts';
+import type { AnyClickModel } from '../../algorithms/clicks/engine.ts';
 import { CLICK_MODELS } from '../../algorithms/clicks/models/index.ts';
 import type { ClickModel } from '../../algorithms/clicks/detector.ts';
 import { buildProfile, parseProfile } from '../../algorithms/clicks/teach.ts';
@@ -50,7 +53,7 @@ function load(file: string): Rec {
   const g = ['guide_step', 'guide_section', 'guide_move', 'guide_click'].map((n) => hd.indexOf(n));
   const rec: Rec = { name: file, lines: [], samples: [], step: [], sec: [], move: [], click: [] };
   for (const row of raw.slice(h + 1)) {
-    if (!row) continue;
+    if (!row || row.startsWith('#')) continue;
     const f = row.split(',');
     const cells = ci.map((i) => f[i]);
     rec.lines.push(cells.join(','));
@@ -66,7 +69,7 @@ const rand = (): number => { rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
 
 interface Live { events: ClickEvent[]; engine: ClickEngine; rateHz: number; parser: SerialStreamParser }
 /** Pushes the lines through parser, rate probe and engine exactly as the live page does. dropEvery: lose that share of lines. */
-function replayLive(model: ClickModel, lines: string[], opts: { sensitivity?: number; profile?: ClickProfile | null; drop?: number } = {}): Live {
+function replayLive(model: AnyClickModel, lines: string[], opts: { sensitivity?: number; profile?: ClickProfile | null; drop?: number } = {}): Live {
   const queue: ImuReading[] = [];
   const parser = new SerialStreamParser((s) => queue.push(s));
   const engine = new ClickEngine({ sensitivity: opts.sensitivity ?? 1, profile: opts.profile ?? null, model });
@@ -103,15 +106,15 @@ function replayLive(model: ClickModel, lines: string[], opts: { sensitivity?: nu
   return { events, engine, rateHz: live.rateHz, parser };
 }
 
-function direct(model: ClickModel, samples: ImuReading[], sensitivity = 1, profile: ClickProfile | null = null): ClickEvent[] {
-  const det = new ClickDetector({ sampleRateHz: 1000, sensitivity, profile, model });
+function direct(model: AnyClickModel, samples: ImuReading[], sensitivity = 1, profile: ClickProfile | null = null): ClickEvent[] {
+  const det = createClickDetector({ sampleRateHz: 1000, sensitivity, profile, model });
   const out: ClickEvent[] = [];
   for (const s of samples) { const e = det.step(s); if (e) out.push(e); }
   return out;
 }
 
 /** The recording through the whole mouse pipeline (APP config, model source): its clicks, in the detector's event shape, and the cursor path. */
-function viaPipeline(model: ClickModel, samples: ImuReading[], profile: ClickProfile | null = null, clicksOn = true): { events: ClickEvent[]; calibEnd: number; frozenN: number; clickN: number; pathPx: number } {
+function viaPipeline(model: AnyClickModel, samples: ImuReading[], profile: ClickProfile | null = null, clicksOn = true): { events: ClickEvent[]; calibEnd: number; frozenN: number; clickN: number; pathPx: number } {
   const p = new Pipeline({ ...APP_PIPELINE_CONFIG, sampleRateHz: 1000, enableTaps: clicksOn, screenW: 1e6, screenH: 1e6 });
   p.reset(5e5, 5e5);
   p.setClickModel(model, profile);
@@ -170,8 +173,9 @@ const clicks = files.map(load);
 const pan = pans.map(load);
 
 for (const info of CLICK_MODELS) {
-  const M = info.model, tag = `[${info.id}]`;
-  console.log(`\n== ${info.label} (${info.id}): ${M.tap.features.length} gate features, side ${M.side.ref ? 'relative' : 'absolute'} ==`);
+  const M = info.model, first = isFirstModel(M), tag = `[${info.id}]`;
+  const SM = M as ClickModel;   // only used where `first` is false
+  console.log(`\n== ${info.label} (${info.id}): ${first ? 'first detector (noise floor learned in the first 2.5 s, no Teach)' : `${SM.tap.features.length} gate features, side ${SM.side.ref ? 'relative' : 'absolute'}`} ==`);
   // 1 + 2: same taps as the direct run; same numbers as the offline evaluation
   for (const rec of [...clicks, ...pan]) {
     const live = replayLive(M, rec.lines);
@@ -217,7 +221,9 @@ for (const info of CLICK_MODELS) {
       const s = score(live.events, windowsOf(rec), shift);
       det += s.det; ok += s.ok; n += s.n;
     }
-    check(`${tag} 4 moving hand at start`, det >= 0.9 * n && ok >= 0.9 * det && thrMax < 0.15, `${det}/${n} detected, ${ok} right side, final threshold ${thrMax.toFixed(3)} g`);
+    // the first detector learns its noise floor once, in the first 2.5 s, so a moving start hurts it more: looser bar
+    const bar = first ? 0.85 : 0.9;
+    check(`${tag} 4 moving hand at start`, det >= bar * n && ok >= 0.9 * det && thrMax < 0.15, `${det}/${n} detected, ${ok} right side, final threshold ${thrMax.toFixed(3)} g`);
   }
 
   // 5: sensitivity only moves thresholds
@@ -226,7 +232,7 @@ for (const info of CLICK_MODELS) {
     const e1 = direct(M, rec.samples, 1), eLo = direct(M, rec.samples, 0.5), eHi = direct(M, rec.samples, 2);
     const ref = (list: ClickEvent[]) => e1.filter((a) => list.some((b) => Math.abs(b.t - a.t) < 0.002));
     const sameSide = (list: ClickEvent[]) => e1.filter((a) => { const b = list.find((x) => Math.abs(x.t - a.t) < 0.002); return b && b.side === a.side; }).length;
-    const det = new ClickDetector({ sampleRateHz: 1000, sensitivity: 1, model: M });
+    const det = createClickDetector({ sampleRateHz: 1000, sensitivity: 1, model: M });
     for (const s of rec.samples.slice(0, 4000)) det.step(s);
     const t1 = det.threshold(); det.sensitivity = 2; const t2 = det.threshold(); det.sensitivity = 0.5; const t05 = det.threshold();
     check(`${tag} 5 sensitivity direction`, t2 < t1 && t1 < t05 && Math.abs(t1 / t2 - 2) < 0.01, `threshold ${t05.toFixed(3)} g at 0.5x, ${t1.toFixed(3)} at 1x, ${t2.toFixed(3)} at 2x`);
@@ -234,25 +240,26 @@ for (const info of CLICK_MODELS) {
       `of ${e1.length} taps at 1x: ${ref(eHi).length} also at 2x (${sameSide(eHi)} same side), ${ref(eLo).length} also at 0.5x (${sameSide(eLo)} same side)`);
   }
 
+  if (!first) {
   // 6: teaching from take 1's first taps (a still hand and a moving hand from the panning take), tested on take 2
   {
     const rec = clicks[0], wins = windowsOf(rec);
-    const det = new ClickDetector({ sampleRateHz: 1000, emitRejected: true, sensitivity: 2, model: M });
+    const det = new ClickDetector({ sampleRateHz: 1000, emitRejected: true, sensitivity: 2, model: SM });
     const evs: ClickEvent[] = [];
     for (const s of rec.samples) { const e = det.step(s); if (e) evs.push(e); }
     const pick = (label: Side): { side: Side; ev: ClickEvent }[] => wins.filter((w) => w.label === label).slice(0, 5)
       .map((w) => ({ side: label, ev: evs.filter((e) => e.t >= w.t0 && e.t <= w.t1).reduce((a, e) => (e.peakG > a.peakG ? e : a)) }));
-    const negDet = new ClickDetector({ sampleRateHz: 1000, emitRejected: true, sensitivity: 2, model: M });
+    const negDet = new ClickDetector({ sampleRateHz: 1000, emitRejected: true, sensitivity: 2, model: SM });
     const negs: ClickEvent[] = [];
     for (const s of pan[1].samples.slice(0, 30000)) { const e = negDet.step(s); if (e) negs.push(e); }
-    const { profile, summary } = buildProfile(M, { taps: [...pick('L'), ...pick('R')], negatives: negs });
-    const parsed = parseProfile(JSON.parse(JSON.stringify(profile)), M);
+    const { profile, summary } = buildProfile(SM, { taps: [...pick('L'), ...pick('R')], negatives: negs });
+    const parsed = parseProfile(JSON.parse(JSON.stringify(profile)), SM);
     const test = windowsOf(clicks[1]);
     const base = score(direct(M, clicks[1].samples), test), taught = score(direct(M, clicks[1].samples, 1, parsed), test);
     const panBase = direct(M, pan[1].samples).length, panTaught = direct(M, pan[1].samples, 1, parsed).length;
-    const nf = M.side.features.length;
-    check(`${tag} 6 teach profile fields`, parsed !== null && (M.side.ref ? parsed.ref?.length === nf : parsed.ref === undefined) && parsed.muL?.length === nf && parsed.muR?.length === nf,
-      `ref ${profile.ref?.map((v) => v.toFixed(2)).join(', ')} (model fallback ${M.side.ref?.map((v) => v.toFixed(2)).join(', ')})`);
+    const nf = SM.side.features.length;
+    check(`${tag} 6 teach profile fields`, parsed !== null && (SM.side.ref ? parsed.ref?.length === nf : parsed.ref === undefined) && parsed.muL?.length === nf && parsed.muR?.length === nf,
+      `ref ${profile.ref?.map((v) => v.toFixed(2)).join(', ')} (model fallback ${SM.side.ref?.map((v) => v.toFixed(2)).join(', ')})`);
     check(`${tag} 6 teach`, parsed !== null && taught.det >= base.det - 1 && taught.ok >= base.ok - 1,
       `profile ${parsed ? 'round-trips' : 'REJECTED'}; shift ${summary.gateShift.toFixed(2)}, amp floor ${summary.ampMinG.toFixed(3)} g, mean peaks L ${summary.peakL?.toFixed(2)} R ${summary.peakR?.toFixed(2)} g; take 2: default ${base.det}/${base.n} det, ${base.ok} side; taught ${taught.det}/${taught.n} det, ${taught.ok} side; panning events ${panBase} -> ${panTaught}`);
   }
@@ -260,19 +267,21 @@ for (const info of CLICK_MODELS) {
   // 7: old profile without ref; tilt features on every candidate
   {
     const old = { muL: [-1, 0.2], muR: [-2, 0.2], gateShift: -0.5, ampMinG: 0.04 };   // saved before ref existed
-    const parsed = parseProfile(JSON.parse(JSON.stringify(old)), M);
-    const bad = parseProfile({ ...old, ref: [1] }, M);
+    const parsed = parseProfile(JSON.parse(JSON.stringify(old)), SM);
+    const bad = parseProfile({ ...old, ref: [1] }, SM);
     const wins = windowsOf(clicks[1]);
     const base = score(direct(M, clicks[1].samples), wins), withOld = score(direct(M, clicks[1].samples, 1, parsed), wins);
-    check(`${tag} 7 old profile`, parsed !== null && parsed.ref === undefined && (M.side.ref ? parsed.muL === undefined : parsed.muL?.length === 2) && parsed.gateShift === -0.5 && bad === null && withOld.det >= base.det - 2 && withOld.ok >= base.ok - 2,
-      `loads as ${M.side.ref ? 'gate shift + amplitude floor only' : 'full centres (absolute model)'}; take 2: default ${base.det}/${base.n} det ${base.ok} side, with it ${withOld.det}/${withOld.n} det ${withOld.ok} side; wrong-length ref ${bad === null ? 'rejected' : 'ACCEPTED'}`);
+    check(`${tag} 7 old profile`, parsed !== null && parsed.ref === undefined && (SM.side.ref ? parsed.muL === undefined : parsed.muL?.length === 2) && parsed.gateShift === -0.5 && bad === null && withOld.det >= base.det - 2 && withOld.ok >= base.ok - 2,
+      `loads as ${SM.side.ref ? 'gate shift + amplitude floor only' : 'full centres (absolute model)'}; take 2: default ${base.det}/${base.n} det ${base.ok} side, with it ${withOld.det}/${withOld.n} det ${withOld.ok} side; wrong-length ref ${bad === null ? 'rejected' : 'ACCEPTED'}`);
     const det = new ClickDetector({ sampleRateHz: 1000, model: null });
     let n = 0, finite = 0;
     for (const s of clicks[1].samples) {
       const e = det.step(s);
-      if (e) { n++; if (M.tap.features.every((f) => Number.isFinite(e.features[f]))) finite++; }
+      if (e) { n++; if (SM.tap.features.every((f) => Number.isFinite(e.features[f]))) finite++; }
     }
-    check(`${tag} 7 gate features finite`, n > 0 && finite === n, `${finite}/${n} candidates have all ${M.tap.features.length} gate features finite`);
+    check(`${tag} 7 gate features finite`, n > 0 && finite === n, `${finite}/${n} candidates have all ${SM.tap.features.length} gate features finite`);
+  }
+
   }
 
   // 8: the original model reproduces the Nov 27 code
@@ -285,6 +294,20 @@ for (const info of CLICK_MODELS) {
       const ev = direct(M, rec.samples), g = gold[k];
       const tSum = ev.reduce((a, e) => a + e.t, 0);
       check(`${tag} 8 matches the Nov 27 code (${rec.name.slice(0, 14)})`, ev.length === g.n && ev.map((e) => e.side).join('') === g.sides && Math.abs(tSum - g.tSum) < 1e-3,
+        `${ev.length} events (${g.n} then), fingers ${ev.map((e) => e.side).join('') === g.sides ? 'identical' : 'DIFFERENT'}, sum of times ${tSum.toFixed(4)} (${g.tSum.toFixed(4)} then)`);
+    });
+  }
+
+  // 8b: the first model reproduces the first detector (numbers from running commit 3bd774f's detector on the takes)
+  if (first) {
+    const gold = [
+      { n: 57, sides: 'LRLRLRLRLRLRRLRLRLRLRLRRRRRRRRRLRLRRLRRLRRLRRRLRLRLLRRLLR', tSum: 122390.4780 },
+      { n: 51, sides: 'LLLLRLRLRRRLLRRRRLRRRRRRRRLLRRRRRLLRRLRRRLRLLRRLLRR', tSum: 131726.5210 },
+    ];
+    clicks.forEach((rec, k) => {
+      const ev = direct(M, rec.samples), g = gold[k];
+      const tSum = ev.reduce((a, e) => a + e.t, 0);
+      check(`${tag} 8b matches the first detector (${rec.name.slice(0, 14)})`, ev.length === g.n && ev.map((e) => e.side).join('') === g.sides && Math.abs(tSum - g.tSum) < 1e-3,
         `${ev.length} events (${g.n} then), fingers ${ev.map((e) => e.side).join('') === g.sides ? 'identical' : 'DIFFERENT'}, sum of times ${tSum.toFixed(4)} (${g.tSum.toFixed(4)} then)`);
     });
   }
@@ -308,16 +331,18 @@ for (const info of CLICK_MODELS) {
       `cursor path ${on.pathPx.toFixed(0)} px with clicks on (${on.clickN} clicks, frozen ${(on.frozenN / 1000).toFixed(1)} s), ${off.pathPx.toFixed(0)} px with clicks off`);
   }
 
+  if (!first) {
   // 9: a profile only loads for the kind of model it was taught on
   {
     const rel = { muL: [-1, 0.2], muR: [-2, 0.2], ref: [-1.5, 0.2], gateShift: 0, ampMinG: 0.05 };
-    const p = parseProfile(JSON.parse(JSON.stringify(rel)), M);
-    check(`${tag} 9 profile kind`, M.side.ref ? p?.ref?.length === 2 : p === null, `a profile with a typical tap ${p ? 'loads' : 'is refused'} (${M.side.ref ? 'relative' : 'absolute'} model)`);
+    const p = parseProfile(JSON.parse(JSON.stringify(rel)), SM);
+    check(`${tag} 9 profile kind`, SM.side.ref ? p?.ref?.length === 2 : p === null, `a profile with a typical tap ${p ? 'loads' : 'is refused'} (${SM.side.ref ? 'relative' : 'absolute'} model)`);
+  }
   }
 
   // table: the numbers per take (detected, finger accuracy, events in the non-click windows of v2)
   {
-    const f2 = ['clicks2_take01_2026-11-27_18-53-10.csv', 'clicks2_take01_2026-11-28_12-18-03.csv'];
+    const f2 = ['clicks2_take01_2026-11-27_18-53-10.csv', 'clicks2_take02_2026-11-28_12-18-03.csv'];
     for (const viaPipe of [false, true]) {
     const rows: string[] = [];
     for (const rec of [...f2.map(load), clicks[1]]) {
@@ -339,6 +364,11 @@ for (const info of CLICK_MODELS) {
       }
       flush(rec.samples.length);
       rows.push(`${rec.name.slice(0, 25)}: ${sc.det}/${sc.n} detected, side ${sc.det ? ((100 * sc.ok) / sc.det).toFixed(1) : '-'} %${negN ? `, ${negEv} events in ${negN} non-click windows` : ''}`);
+    }
+    if (!viaPipe) {
+      let ev = 0, sec = 0;
+      for (const rec of pan) { ev += direct(M, rec.samples).length; sec += rec.samples[rec.samples.length - 1].t - rec.samples[0].t; }
+      rows.push(`panning (both takes): ${ev} false events in ${(sec / 60).toFixed(1)} min = ${(ev / (sec / 60)).toFixed(1)} per min`);
     }
     console.log(`  ${tag} ${viaPipe ? 'numbers, whole mouse pipeline' : 'numbers'}  ${rows.join('  |  ')}`);
     }

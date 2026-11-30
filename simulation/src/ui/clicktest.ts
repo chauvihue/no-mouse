@@ -8,8 +8,9 @@
 // cursor's clicks use what is set here.
 
 import { DECISION_DELAY_S } from '../../../algorithms/clicks/detector.ts';
-import type { ClickDetector, ClickEvent, ClickModel, ClickProfile, ImuReading, Side } from '../../../algorithms/clicks/detector.ts';
-import { ClickEngine } from '../../../algorithms/clicks/engine.ts';
+import type { ClickEvent, ClickModel, ClickProfile, ImuReading, Side } from '../../../algorithms/clicks/detector.ts';
+import { ClickEngine, canTeach } from '../../../algorithms/clicks/engine.ts';
+import type { AnyClickModel, ClickDetectorLike } from '../../../algorithms/clicks/engine.ts';
 import { CLICK_MODELS, DEFAULT_CLICK_MODEL_ID, clickModelById } from '../../../algorithms/clicks/models/index.ts';
 import { buildProfile, parseProfile } from '../../../algorithms/clicks/teach.ts';
 import type { TeachSummary } from '../../../algorithms/clicks/teach.ts';
@@ -38,12 +39,13 @@ const teachKey = (id: string): string => `${TEACH_KEY}.${id}`;
 interface Teach { steps: TeachStep[]; end: number; events: ClickEvent[]; prevSens: number }
 interface Stored { profile: ClickProfile; summary: TeachSummary; taught: string }
 
-function loadStored(id: string, model: ClickModel): Stored | null {
+function loadStored(id: string, model: AnyClickModel): Stored | null {
+  if (!canTeach(model)) return null;   // the First model has no Teach
   try {
     const raw = localStorage.getItem(teachKey(id));
     if (!raw) return null;
     const o = JSON.parse(raw) as { profile?: unknown; summary?: TeachSummary; taught?: string };
-    const profile = parseProfile(o.profile, model);
+    const profile = parseProfile(o.profile, model as ClickModel);
     return profile && o.summary ? { profile, summary: o.summary, taught: String(o.taught ?? '') } : null;
   } catch { return null; }
 }
@@ -93,9 +95,9 @@ export class ClickTester {
   private open = false;
   private readonly modelSel = $<HTMLSelectElement>('ctModel');
   private modelId = DEFAULT_CLICK_MODEL_ID;
-  private model: ClickModel = clickModelById(DEFAULT_CLICK_MODEL_ID).model;
+  private model: AnyClickModel = clickModelById(DEFAULT_CLICK_MODEL_ID).model;
   private engine = new ClickEngine({ model: this.model });
-  private det: ClickDetector | null = null;   // the engine's detector, once the first reading has arrived
+  private det: ClickDetectorLike | null = null;   // the engine's detector, once the first reading has arrived
   private stored: Stored | null = null;
   private teach: Teach | null = null;
   private lastT = 0;                       // device time of the newest reading
@@ -106,7 +108,7 @@ export class ClickTester {
   private quiz = { on: false, next: 0, prompt: null as Prompt | null, results: [] as Result[], extra: 0 };
   private audio: AudioContext | null = null;
   /** Called with the model and profile in force whenever either changes (and from pushChoice). Set by main.ts. */
-  onChoice: ((model: ClickModel, profile: ClickProfile | null) => void) | null = null;
+  onChoice: ((model: AnyClickModel, profile: ClickProfile | null) => void) | null = null;
 
   constructor() {
     this.btn.addEventListener('click', () => this.openTester());
@@ -149,6 +151,9 @@ export class ClickTester {
     this.engine = new ClickEngine({ model: info.model, sensitivity: sens, profile: this.stored?.profile ?? null });
     this.det = null;
     this.resetStats();
+    const teachable = canTeach(info.model);
+    $<HTMLButtonElement>('ctTeach').disabled = !teachable;
+    $('ctTeach').title = teachable ? '5 index taps, 5 pinky taps, a still hand and a moving hand (about 40 s): adapts the detector to you' : "Teach isn't available for this model";
     this.showTeachInfo();
     this.pushChoice();
   }
@@ -276,6 +281,7 @@ export class ClickTester {
 
   private startTeach(): void {
     const det = this.det;
+    if (!canTeach(this.model)) return;
     if (!det || det.calibrating) { $('ctTeachInfo').textContent = 'Wait for the start-up to finish, then press Teach again.'; return; }
     this.quizBox.checked = false;
     this.setQuiz(false);
@@ -350,7 +356,7 @@ export class ClickTester {
       this.showTeachInfo(`Teaching failed: heard ${nL} index and ${nR} pinky taps (need at least 3 of each). The previous setting is kept — try again with firmer taps or a higher sensitivity.`);
       return;
     }
-    const { profile, summary } = buildProfile(this.model, { taps, negatives });
+    const { profile, summary } = buildProfile(this.model as ClickModel, { taps, negatives });
     this.stored = { profile, summary, taught: new Date().toISOString() };
     saveStored(this.modelId, this.stored);
     this.engine.setProfile(profile);
@@ -369,6 +375,11 @@ export class ClickTester {
 
   private showTeachInfo(note = ''): void {
     const st = this.stored;
+    if (!canTeach(this.model)) {
+      $('ctTeachInfo').textContent = "Teach isn't available for this model: it has one fixed setting, and sensitivity is the only control.";
+      $('ctForget').classList.add('hidden');
+      return;
+    }
     let text = st
       ? (() => {
         const s = st.summary;
@@ -410,7 +421,7 @@ export class ClickTester {
     if (det && calibrating) state = 'Starting up · rest the hand';
     else if (det) {
       const noise = det.noiseUnitG();
-      state = `Live · ${det.fs} Hz · peak threshold ${det.threshold().toFixed(3)} g · noise ${noise === null ? '—' : noise.toFixed(4)} g · ${this.stored ? 'personal setting' : 'trained default'}`;
+      state = `Live · ${det.fs} Hz · peak threshold ${det.threshold().toFixed(3)} g · noise ${noise === null ? '—' : noise.toFixed(4)} g · ${!canTeach(this.model) ? 'fixed setting' : this.stored ? 'personal setting' : 'trained default'}`;
     }
     $('ctState').textContent = state;
 

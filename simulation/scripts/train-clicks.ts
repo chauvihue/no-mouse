@@ -5,6 +5,8 @@
 //       npm run train:clicks -- --name=tilt --side=absolute
 //                                                   "Tilt check": 9 gate features, absolute side -> models/tilt.ts
 //       npm run train:clicks -- file1.csv file2.csv ...   (explicit list instead of every clicks*/panning* recording in ../data)
+//       --eval-only --model=<id> run a FIXED model from algorithms/clicks/models (e.g. tilt-ref, original, first)
+//                                on the recordings (no training, no file written); prints the numbers and the clicks3 table
 //       --dry                    print the numbers without writing a file
 //       --name=<id>              model id = file name (default tilt-ref; "original" is frozen and refused)
 //       --out=<file>             write there instead of models/<name>.ts
@@ -16,6 +18,9 @@
 //   clicks_*.csv    guided "clicks v1": labelled taps (guide_click L/R); everything else is unlabelled.
 //   clicks2_*.csv   guided "clicks v2": labelled firm and soft taps (section "soft...") plus labelled
 //                   non-click motions (guide_step "neg": lift, slide, rotate, palm, thumb) and rests.
+//   clicks3_*.csv   guided "clicks v3" (real-use clicks): taps after a motion stops (section settle-<motion>-<wait s>),
+//                   while moving, soft/firm, light-pinky; negatives = guide_step "neg" (pan, move-stop). Gets a
+//                   per-context detection table (motion x wait, while-moving, soft/firm, light-pinky).
 //   panning_*.csv   hand sliding on the desk with no clicks: all of it is negative.
 //
 // Taps and their features come from the streaming detector in algorithms/clicks/detector.ts, the
@@ -35,6 +40,9 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createClickDetector } from '../../algorithms/clicks/engine.ts';
+import type { AnyClickModel } from '../../algorithms/clicks/engine.ts';
+import { clickModelById, CLICK_MODELS } from '../../algorithms/clicks/models/index.ts';
 import { ClickDetector } from '../../algorithms/clicks/detector.ts';
 import type { ClickEvent, ClickModel, ImuReading, Side } from '../../algorithms/clicks/detector.ts';
 
@@ -50,6 +58,7 @@ const SIDE_MODE = argVal('side') ?? 'relative';
 if (SIDE_MODE !== 'relative' && SIDE_MODE !== 'absolute') throw new Error('--side must be relative or absolute');
 const RELATIVE = SIDE_MODE === 'relative';
 const DRY = args.includes('--dry');
+const EVAL_ONLY = args.includes('--eval-only');
 const cliFiles = args.filter((a) => !a.startsWith('-'));
 
 const tapArg = args.find((a) => a.startsWith('--tap='));
@@ -63,19 +72,19 @@ const TAP_QUANTILE = qArg ? Number(qArg.slice(4)) : 0.06;   // share of the trai
 const NEG_WEIGHT_CAP = 10;   // positive-class weight in the logistic fit is min(this, #neg / #pos)
 
 // ---------- recordings ----------
-type Kind = 'clicks' | 'clicks2' | 'panning';
+type Kind = 'clicks' | 'clicks2' | 'clicks3' | 'panning';
 interface Win { t0: number; t1: number; label: Side | ''; section: string; ord: number }
 interface Rec { name: string; kind: Kind; fs: number; samples: ImuReading[]; clicks: Win[]; negs: Win[]; minutes: number }
 
 function kindOf(path: string): Kind {
   const b = basename(path);
-  return b.startsWith('panning') ? 'panning' : b.startsWith('clicks2') ? 'clicks2' : 'clicks';
+  return b.startsWith('panning') ? 'panning' : b.startsWith('clicks3') ? 'clicks3' : b.startsWith('clicks2') ? 'clicks2' : 'clicks';
 }
 
 function defaultFiles(): string[] {
   if (!existsSync(DATA_DIR)) return [];
   return readdirSync(DATA_DIR)
-    .filter((f) => /^(clicks2?|panning)_take.*\.csv$/.test(f) && !f.includes('_aborted'))
+    .filter((f) => /^(clicks[23]?|panning)_take.*\.csv$/.test(f) && !f.includes('_aborted') && !f.endsWith('.labels.csv'))
     .sort()
     .map((f) => DATA_DIR + f);
 }
@@ -95,7 +104,7 @@ function loadRec(path: string): Rec {
   const cSec = col('guide_section'), cStep = col('guide_step');
   const cMove = col('guide_move'), cClick = col('guide_click');
 
-  const rows = lines.slice(hdrAt + 1).filter((l) => l.length > 0);
+  const rows = lines.slice(hdrAt + 1).filter((l) => l.length > 0 && !l.startsWith('#'));
   const N = rows.length;
   const samples: ImuReading[] = new Array(N);
   const STEP: string[] = new Array(N), SEC: string[] = new Array(N);
@@ -135,12 +144,15 @@ function loadRec(path: string): Rec {
   };
   const clicks = kind === 'panning' ? [] : runs((i) => STEP[i] === 'click', (i) => CLK[i], 0.5);
   for (const w of clicks) if (w.label !== 'L' && w.label !== 'R') throw new Error(`click window at ${w.t0} in ${path} has no L/R label`);
-  const negs = kind === 'clicks2'
-    ? runs((i) => STEP[i] === 'neg' || (STEP[i] === 'still' && SEC[i] === 'rest'), () => '', 1.0)
+  const negs = kind === 'clicks2' || kind === 'clicks3'
+    ? runs((i) => STEP[i] === 'neg' || (kind === 'clicks2' && STEP[i] === 'still' && SEC[i] === 'rest'), () => '', 1.0)
     : [];
   [...clicks, ...negs].sort((a, b) => a.t0 - b.t0).forEach((w, k) => { w.ord = k; });   // window order, for the even/odd split
   return { name: basename(path).replace(/\.csv$/, ''), kind, fs, samples, clicks, negs, minutes: N / fs / 60 };
 }
+
+// soft = soft taps of v2/v3 and the light pinky taps of v3 (kept out of the typical-tap median)
+const isSoftSection = (sec: string): boolean => sec.startsWith('soft') || sec === 'light-pinky';
 
 // ---------- candidates ----------
 type Cls = 'tap' | 'extra' | 'neg' | 'unl';
@@ -156,7 +168,7 @@ function candidatesOf(rec: Rec, recIdx: number): Cand[] {
     const inWin = out.filter((c) => c.ev.t >= w.t0 && c.ev.t <= w.t1);
     let best: Cand | null = null;
     for (const c of inWin) { c.cls = 'extra'; if (!best || c.ev.peakG > best.ev.peakG) best = c; }
-    if (best) { best.cls = 'tap'; best.label = w.label; best.soft = w.section.startsWith('soft'); best.section = w.section; best.ord = w.ord; }
+    if (best) { best.cls = 'tap'; best.label = w.label; best.soft = isSoftSection(w.section); best.section = w.section; best.ord = w.ord; }
   }
   return out;
 }
@@ -282,11 +294,11 @@ const newTally = (): Tally => ({
   extras: 0, pauseEvents: 0, pauseMin: 0, negEvents: 0, negWindows: 0, panEvents: 0, panMin: 0, negBy: {},
 });
 
-function evaluate(model: ClickModel, recs: Rec[], sens: number, softScale: number, into: Tally, parity = -1): void {
+function evaluate(model: AnyClickModel, recs: Rec[], sens: number, softScale: number, into: Tally, parity = -1, ctx?: CtxMap): void {
   const mine = (w: Win): boolean => parity < 0 || w.ord % 2 === parity;
   for (const rec of recs) {
     const samples = rec.kind === 'panning' ? rec.samples : scaleTapBand(rec.samples, rec.fs, softScale);
-    const det = new ClickDetector({ sampleRateHz: rec.fs, model, sensitivity: sens });
+    const det = createClickDetector({ sampleRateHz: rec.fs, model, sensitivity: sens });
     const evs: ClickEvent[] = [];
     for (const s of samples) { const e = det.step(s); if (e) evs.push(e); }
     if (rec.kind === 'panning') { into.panEvents += evs.length; into.panMin += rec.minutes; continue; }
@@ -296,7 +308,7 @@ function evaluate(model: ClickModel, recs: Rec[], sens: number, softScale: numbe
       const inWin = evs.filter((e) => e.t >= w.t0 && e.t <= w.t1);
       inWin.forEach((e) => used.add(e));
       const best = inWin.reduce<ClickEvent | null>((b, e) => (!b || e.peakG > b.peakG ? e : b), null);
-      const soft = w.section.startsWith('soft');
+      const soft = isSoftSection(w.section);
       into.windows++;
       if (soft) into.softWindows++;
       if (best) {
@@ -307,10 +319,13 @@ function evaluate(model: ClickModel, recs: Rec[], sens: number, softScale: numbe
         if (w.label === 'L') { into.detL++; if (ok) into.sideOkL++; } else { into.detR++; if (ok) into.sideOkR++; }
         into.extras += inWin.length - 1;
       }
+      if (ctx && rec.kind === 'clicks3') addCtx(ctx, w, best);
     }
     for (const w of rec.negs) {
       if (!mine(w)) continue;
       into.negWindows++;
+      if (ctx && rec.kind === 'clicks3') for (const e of evs) if (e.t >= w.t0 && e.t <= w.t1) addNegCtx(ctx, w.section);
+      if (ctx && rec.kind === 'clicks3') addNegWin(ctx, w.section);
       const nb = (into.negBy[w.section] ??= { w: 0, ev: 0 });
       nb.w++;
       for (const e of evs) if (e.t >= w.t0 && e.t <= w.t1) { into.negEvents++; nb.ev++; used.add(e); }
@@ -321,6 +336,50 @@ function evaluate(model: ClickModel, recs: Rec[], sens: number, softScale: numbe
 
 const pct = (a: number, b: number): string => (b ? `${((100 * a) / b).toFixed(1)}%` : '-').padStart(6);
 const per = (a: number, b: number): string => (b ? (a / b).toFixed(1) : '-').padStart(5);
+
+// ---------- per-context table (clicks3) ----------
+interface Cell { n: number; det: number; ok: number; extra: number }
+interface CtxMap { cells: Map<string, Cell>; negW: Map<string, number>; negE: Map<string, number> }
+const newCtx = (): CtxMap => ({ cells: new Map(), negW: new Map(), negE: new Map() });
+/** Row and column of a clicks3 window: settle-<motion>-<wait> -> (motion, wait s); other sections are rows with no column. */
+function ctxKey(section: string): [string, string] {
+  const m = /^settle-(.+)-([0-9.]+)$/.exec(section);
+  return m ? [m[1], m[2]] : [section, '-'];
+}
+function addCtx(ctx: CtxMap, w: Win, best: ClickEvent | null): void {
+  const [row, col] = ctxKey(w.section);
+  const k = `${row}|${col}`;
+  const c = ctx.cells.get(k) ?? { n: 0, det: 0, ok: 0, extra: 0 };
+  c.n++;
+  if (best) { c.det++; if (best.side === w.label) c.ok++; }
+  ctx.cells.set(k, c);
+}
+const addNegWin = (ctx: CtxMap, sec: string): void => { ctx.negW.set(sec, (ctx.negW.get(sec) ?? 0) + 1); };
+const addNegCtx = (ctx: CtxMap, sec: string): void => { ctx.negE.set(sec, (ctx.negE.get(sec) ?? 0) + 1); };
+
+function printCtx(title: string, ctx: CtxMap): void {
+  if (ctx.cells.size === 0) return;
+  const rows = [...new Set([...ctx.cells.keys()].map((k) => k.split('|')[0]))];
+  const cell = (row: string, col: string): string => {
+    const c = ctx.cells.get(`${row}|${col}`);
+    return (c ? `${c.det}/${c.n} (${c.det ? `${Math.round((100 * c.ok) / c.det)}%` : '-'})` : '').padEnd(14);
+  };
+  console.log(`  ${title}: detected/taps (finger right % of detected)`);
+  const settle = rows.filter((r) => ctx.cells.has(`${r}|0.3`) || ctx.cells.has(`${r}|1`) || ctx.cells.has(`${r}|3`));
+  if (settle.length) {
+    console.log(`    ${'after motion'.padEnd(14)} ${'0.3 s'.padEnd(14)} ${'1 s'.padEnd(14)} ${'3 s'.padEnd(14)}`);
+    for (const r of settle) console.log(`    ${r.padEnd(14)} ${cell(r, '0.3')} ${cell(r, '1')} ${cell(r, '3')}`);
+    const tot = ['0.3', '1', '3'].map((x) => {
+      let n = 0, d = 0;
+      for (const r of settle) { const c = ctx.cells.get(`${r}|${x}`); if (c) { n += c.n; d += c.det; } }
+      return `${d}/${n} (${n ? Math.round((100 * d) / n) : '-'}%)`.padEnd(14);
+    });
+    console.log(`    ${'all motions'.padEnd(14)} ${tot.join(' ')}`);
+  }
+  for (const r of rows.filter((x) => !settle.includes(x))) console.log(`    ${r.padEnd(14)} ${cell(r, '-')}`);
+  const nb = [...ctx.negW.keys()].map((k) => `${k} ${ctx.negE.get(k) ?? 0} events in ${ctx.negW.get(k)} windows`);
+  if (nb.length) console.log(`    no-tap: ${nb.join(', ')}`);
+}
 
 function report(label: string, t: Tally): void {
   const parts = [
@@ -349,13 +408,33 @@ recs.forEach((rec, i) => {
   const soft = c.filter((x) => x.cls === 'tap' && x.soft).length;
   console.log(`  ${rec.name.padEnd(40)} ${rec.kind.padEnd(7)} ${rec.minutes.toFixed(1)} min  windows ${rec.clicks.length} (taps found ${nT}, soft ${soft}), non-click windows ${rec.negs.length}, candidates ${c.length} (neg ${c.filter((x) => x.cls === 'neg').length}, unlabelled ${c.filter((x) => x.cls === 'unl').length}, extra ${c.filter((x) => x.cls === 'extra').length})`);
 });
+if (EVAL_ONLY) {
+  const id = argVal('model');
+  if (!id) throw new Error('--eval-only needs --model=<id> (' + CLICK_MODELS.map((m) => m.id).join(', ') + ')');
+  const info = clickModelById(id);
+  if (info.id !== id) throw new Error(`unknown model "${id}" (${CLICK_MODELS.map((m) => m.id).join(', ')})`);
+  console.log('');
+  console.log(`Fixed model "${info.id}" (no training), sensitivity 1`);
+  const all = newTally(), ctx = newCtx();
+  for (const rec of recs) {
+    const t = newTally(), c = newCtx();
+    evaluate(info.model, [rec], 1, 1, t, -1, c);
+    evaluate(info.model, [rec], 1, 1, all, -1, ctx);
+    report(rec.name.slice(0, 26), t);
+    if (rec.kind === 'clicks3') printCtx(`${rec.name}`, c);
+  }
+  report('all files', all);
+  printCtx('clicks3 files together', ctx);
+  process.exit(0);
+}
+
 // Groups for leave-one-group-out: every clicks recording is a group; a clicks v2 recording is split into
 // two groups by the order of its windows (even / odd), because one session is all there is. The even/odd
 // split shares the session (same hand position and mood), so it is more optimistic than a new take.
 interface Group { recs: number[]; parity: number }
 const groups: Group[] = [];
 recs.forEach((r, i) => {
-  if (r.kind === 'clicks2') { groups.push({ recs: [i], parity: 0 }, { recs: [i], parity: 1 }); }
+  if (r.kind === 'clicks2' || r.kind === 'clicks3') { groups.push({ recs: [i], parity: 0 }, { recs: [i], parity: 1 }); }
   else if (r.kind === 'clicks') groups.push({ recs: [i], parity: -1 });
 });
 if (groups.length === 0) throw new Error('need at least one clicks recording');
@@ -366,6 +445,7 @@ const groupName = (g: Group): string => g.recs.filter((i) => recs[i].kind !== 'p
 
 console.log('');
 console.log(G > 1 ? 'Leave-one-group-out (fit on the other groups, run the gated detector on the held-out one)' : 'Only one clicks recording: no cross-validation, training-set numbers only');
+const cvCtx = newCtx();
 const cv: Record<string, Tally> = {
   'sens 1': newTally(), 'sens 0.75': newTally(), 'sens 1.5': newTally(),
   'tap x0.5 (soft), sens 1': newTally(), 'tap x0.5, sens 1.5': newTally(),
@@ -380,7 +460,7 @@ if (G > 1) {
     });
     const test = grp.recs.map((i) => recs[i]);
     const model = fitModel(trainC, []);
-    evaluate(model, test, 1, 1, cv['sens 1'], grp.parity);
+    evaluate(model, test, 1, 1, cv['sens 1'], grp.parity, cvCtx);
     evaluate(model, test, 0.75, 1, cv['sens 0.75'], grp.parity);
     evaluate(model, test, 1.5, 1, cv['sens 1.5'], grp.parity);
     evaluate(model, test, 1, 0.5, cv['tap x0.5 (soft), sens 1'], grp.parity);
@@ -391,14 +471,16 @@ if (G > 1) {
   }
   console.log('  all folds:');
   for (const [k, t] of Object.entries(cv)) report(k, t);
+  printCtx('clicks3 by context, leave-one-group-out, sens 1', cvCtx);
 }
 
 const finalModel = fitModel(cands.flat(), recs.map((r) => r.name));
-const train = newTally();
-evaluate(finalModel, recs, 1, 1, train);
+const train = newTally(), trainCtx = newCtx();
+evaluate(finalModel, recs, 1, 1, train, -1, trainCtx);
 console.log('');
 console.log('Final model on all recordings (training-set numbers, optimistic)');
 report('sens 1', train);
+printCtx('clicks3 by context, training-set numbers', trainCtx);
 const tapsAll = cands.flat().filter((c) => c.cls === 'tap');
 const L = tapsAll.filter((c) => c.label === 'L'), R = tapsAll.filter((c) => c.label === 'R');
 const gm = (c: Cand[], f: string): number => mean(c.map((x) => x.ev.features[f]));

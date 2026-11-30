@@ -281,7 +281,7 @@ const asJson = args.includes('--json');
 const settled = !args.includes('--early');
 const extra: Partial<PipelineConfig> = JSON.parse(args.find(a => a.startsWith('{')) ?? '{}');
 const fileArg = args.find(a => !a.startsWith('-') && !a.startsWith('{'));
-const newest = readdirSync(DATA_DIR).filter(f => /^imu_session_.*\.csv$/.test(f)).sort().pop()!;
+const newest = readdirSync(DATA_DIR).filter(f => /^imu_session_.*\.csv$/.test(f) && !f.endsWith('.labels.csv')).sort().pop()!;
 const path = fileArg ? resolve(fileArg) : resolve(DATA_DIR, newest);
 
 const samples = load(path);
