@@ -1,0 +1,158 @@
+t_start_s,t_end_s,section,step,intent,expect
+0.000,5.000,start,still,rest and keep the hand still,nothing
+5.000,6.000,firm,click 1,tap pinky firm,right click
+6.000,7.500,firm,pause,relax and keep the hand still,no click
+7.500,8.500,firm,click 2,tap index firm,left click
+8.500,10.001,firm,pause,relax and keep the hand still,no click
+10.001,11.001,firm,click 3,tap pinky firm,right click
+11.001,12.501,firm,pause,relax and keep the hand still,no click
+12.501,13.500,firm,click 4,tap index firm,left click
+13.500,15.001,firm,pause,relax and keep the hand still,no click
+15.001,16.001,firm,click 5,tap index firm,left click
+16.001,17.501,firm,pause,relax and keep the hand still,no click
+17.501,18.500,firm,click 6,tap pinky firm,right click
+18.500,20.001,firm,pause,relax and keep the hand still,no click
+20.001,21.001,firm,click 7,tap index firm,left click
+21.001,22.501,firm,pause,relax and keep the hand still,no click
+22.501,23.501,firm,click 8,tap index firm,left click
+23.501,25.000,firm,pause,relax and keep the hand still,no click
+25.000,26.001,firm,click 9,tap pinky firm,right click
+26.001,27.501,firm,pause,relax and keep the hand still,no click
+27.501,28.501,firm,click 10,tap pinky firm,right click
+28.501,30.002,firm,pause,relax and keep the hand still,no click
+30.002,31.002,firm,click 11,tap index firm,left click
+31.002,32.502,firm,pause,relax and keep the hand still,no click
+32.502,33.502,firm,click 12,tap index firm,left click
+33.502,35.002,firm,pause,relax and keep the hand still,no click
+35.002,36.002,firm,click 13,tap index firm,left click
+36.002,37.502,firm,pause,relax and keep the hand still,no click
+37.502,38.502,firm,click 14,tap index firm,left click
+38.502,40.002,firm,pause,relax and keep the hand still,no click
+40.002,41.002,firm,click 15,tap index firm,left click
+41.002,42.502,firm,pause,relax and keep the hand still,no click
+42.502,43.502,firm,click 16,tap pinky firm,right click
+43.502,45.002,firm,pause,relax and keep the hand still,no click
+45.002,46.002,firm,click 17,tap pinky firm,right click
+46.002,47.502,firm,pause,relax and keep the hand still,no click
+47.502,48.502,firm,click 18,tap pinky firm,right click
+48.502,50.002,firm,pause,relax and keep the hand still,no click
+50.002,51.003,firm,click 19,tap pinky firm,right click
+51.003,52.503,firm,pause,relax and keep the hand still,no click
+52.503,53.503,firm,click 20,tap pinky firm,right click
+53.503,55.003,firm,pause,relax and keep the hand still,no click
+55.003,59.003,firm,still,rest and keep the hand still,nothing
+59.003,60.003,soft,click 1,tap pinky soft,right click
+60.003,61.503,soft,pause,relax and keep the hand still,no click
+61.503,62.503,soft,click 2,tap pinky soft,right click
+62.503,64.003,soft,pause,relax and keep the hand still,no click
+64.003,65.003,soft,click 3,tap pinky soft,right click
+65.003,66.503,soft,pause,relax and keep the hand still,no click
+66.503,67.503,soft,click 4,tap index soft,left click
+67.503,69.003,soft,pause,relax and keep the hand still,no click
+69.003,70.003,soft,click 5,tap pinky soft,right click
+70.003,71.503,soft,pause,relax and keep the hand still,no click
+71.503,72.503,soft,click 6,tap index soft,left click
+72.503,74.004,soft,pause,relax and keep the hand still,no click
+74.004,75.004,soft,click 7,tap index soft,left click
+75.004,76.504,soft,pause,relax and keep the hand still,no click
+76.504,77.504,soft,click 8,tap pinky soft,right click
+77.504,79.004,soft,pause,relax and keep the hand still,no click
+79.004,80.004,soft,click 9,tap pinky soft,right click
+80.004,81.504,soft,pause,relax and keep the hand still,no click
+81.504,82.504,soft,click 10,tap pinky soft,right click
+82.504,84.003,soft,pause,relax and keep the hand still,no click
+84.003,85.004,soft,click 11,tap pinky soft,right click
+85.004,86.504,soft,pause,relax and keep the hand still,no click
+86.504,87.504,soft,click 12,tap index soft,left click
+87.504,89.004,soft,pause,relax and keep the hand still,no click
+89.004,90.004,soft,click 13,tap index soft,left click
+90.004,91.504,soft,pause,relax and keep the hand still,no click
+91.504,92.504,soft,click 14,tap index soft,left click
+92.504,94.003,soft,pause,relax and keep the hand still,no click
+94.003,95.004,soft,click 15,tap index soft,left click
+95.004,96.504,soft,pause,relax and keep the hand still,no click
+96.504,97.504,soft,click 16,tap index soft,left click
+97.504,99.005,soft,pause,relax and keep the hand still,no click
+99.005,100.005,soft,click 17,tap pinky soft,right click
+100.005,101.505,soft,pause,relax and keep the hand still,no click
+101.505,102.505,soft,click 18,tap pinky soft,right click
+102.505,104.005,soft,pause,relax and keep the hand still,no click
+104.005,105.005,soft,click 19,tap index soft,left click
+105.005,106.505,soft,pause,relax and keep the hand still,no click
+106.505,107.505,soft,click 20,tap index soft,left click
+107.505,109.004,soft,pause,relax and keep the hand still,no click
+109.004,113.005,soft,still,rest and keep the hand still,nothing
+113.005,115.005,lift,neg 1,lift hand about 5 cm and put down,no click
+115.005,116.505,lift,pause,relax and keep the hand still,no click
+116.505,118.505,lift,neg 2,lift hand about 5 cm and put down,no click
+118.505,120.005,lift,pause,relax and keep the hand still,no click
+120.005,122.004,lift,neg 3,lift hand about 5 cm and put down,no click
+122.004,123.505,lift,pause,relax and keep the hand still,no click
+123.505,125.506,lift,neg 4,lift hand about 5 cm and put down,no click
+125.506,127.006,lift,pause,relax and keep the hand still,no click
+127.006,129.005,lift,neg 5,lift hand about 5 cm and put down,no click
+129.005,130.506,lift,pause,relax and keep the hand still,no click
+130.506,132.505,lift,neg 6,lift hand about 5 cm and put down,no click
+132.505,134.006,lift,pause,relax and keep the hand still,no click
+134.006,135.006,slide,neg 1,slide about 10 cm with no tap,cursor moves ~10 cm and no click
+135.006,136.505,slide,pause,relax and keep the hand still,no click
+136.505,137.506,slide,neg 2,slide about 10 cm with no tap,cursor moves ~10 cm and no click
+137.506,139.006,slide,pause,relax and keep the hand still,no click
+139.006,140.006,slide,neg 3,slide about 10 cm with no tap,cursor moves ~10 cm and no click
+140.006,141.504,slide,pause,relax and keep the hand still,no click
+141.504,142.505,slide,neg 4,slide about 10 cm with no tap,cursor moves ~10 cm and no click
+142.505,144.006,slide,pause,relax and keep the hand still,no click
+144.006,145.007,slide,neg 5,slide about 10 cm with no tap,cursor moves ~10 cm and no click
+145.007,146.507,slide,pause,relax and keep the hand still,no click
+146.507,147.507,slide,neg 6,slide about 10 cm with no tap,cursor moves ~10 cm and no click
+147.507,149.007,slide,pause,relax and keep the hand still,no click
+149.007,151.006,rotate,neg 1,rotate wrist left and right with no tap,no click
+151.006,152.506,rotate,pause,relax and keep the hand still,no click
+152.506,154.506,rotate,neg 2,rotate wrist left and right with no tap,no click
+154.506,156.007,rotate,pause,relax and keep the hand still,no click
+156.007,158.008,rotate,neg 3,rotate wrist left and right with no tap,no click
+158.008,159.507,rotate,pause,relax and keep the hand still,no click
+159.507,161.506,rotate,neg 4,rotate wrist left and right with no tap,no click
+161.506,163.006,rotate,pause,relax and keep the hand still,no click
+163.006,165.006,rotate,neg 5,rotate wrist left and right with no tap,no click
+165.006,166.507,rotate,pause,relax and keep the hand still,no click
+166.507,168.506,rotate,neg 6,rotate wrist left and right with no tap,no click
+168.506,170.007,rotate,pause,relax and keep the hand still,no click
+170.007,171.008,palm,neg 1,tap desk once with palm (not a click),no click
+171.008,172.507,palm,pause,relax and keep the hand still,no click
+172.507,173.507,palm,neg 2,tap desk once with palm (not a click),no click
+173.507,175.008,palm,pause,relax and keep the hand still,no click
+175.008,176.007,palm,neg 3,tap desk once with palm (not a click),no click
+176.007,177.508,palm,pause,relax and keep the hand still,no click
+177.508,178.508,palm,neg 4,tap desk once with palm (not a click),no click
+178.508,180.007,palm,pause,relax and keep the hand still,no click
+180.007,181.007,palm,neg 5,tap desk once with palm (not a click),no click
+181.007,182.507,palm,pause,relax and keep the hand still,no click
+182.507,183.506,palm,neg 6,tap desk once with palm (not a click),no click
+183.506,185.007,palm,pause,relax and keep the hand still,no click
+185.007,186.007,thumb,neg 1,tap desk once with thumb (not a click),no click
+186.007,187.507,thumb,pause,relax and keep the hand still,no click
+187.507,188.507,thumb,neg 2,tap desk once with thumb (not a click),no click
+188.507,190.007,thumb,pause,relax and keep the hand still,no click
+190.007,191.006,thumb,neg 3,tap desk once with thumb (not a click),no click
+191.006,192.506,thumb,pause,relax and keep the hand still,no click
+192.506,193.507,thumb,neg 4,tap desk once with thumb (not a click),no click
+193.507,195.007,thumb,pause,relax and keep the hand still,no click
+195.007,196.008,thumb,neg 5,tap desk once with thumb (not a click),no click
+196.008,197.508,thumb,pause,relax and keep the hand still,no click
+197.508,198.508,thumb,neg 6,tap desk once with thumb (not a click),no click
+198.508,200.008,thumb,pause,relax and keep the hand still,no click
+200.008,201.004,otherfinger,neg 1,tap desk once with middle or ring finger (not a click),no click
+201.004,202.508,otherfinger,pause,relax and keep the hand still,no click
+202.508,203.508,otherfinger,neg 2,tap desk once with middle or ring finger (not a click),no click
+203.508,205.008,otherfinger,pause,relax and keep the hand still,no click
+205.008,206.008,otherfinger,neg 3,tap desk once with middle or ring finger (not a click),no click
+206.008,207.508,otherfinger,pause,relax and keep the hand still,no click
+207.508,208.508,otherfinger,neg 4,tap desk once with middle or ring finger (not a click),no click
+208.508,210.008,otherfinger,pause,relax and keep the hand still,no click
+210.008,211.008,otherfinger,neg 5,tap desk once with middle or ring finger (not a click),no click
+211.008,212.508,otherfinger,pause,relax and keep the hand still,no click
+212.508,213.508,otherfinger,neg 6,tap desk once with middle or ring finger (not a click),no click
+213.508,215.008,otherfinger,pause,relax and keep the hand still,no click
+215.008,223.009,rest,still,rest and keep the hand still,nothing
+223.009,228.008,end,still,hold still (finishing),nothing

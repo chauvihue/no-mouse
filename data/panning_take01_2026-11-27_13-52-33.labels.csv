@@ -1,0 +1,56 @@
+t_start_s,t_end_s,section,step,intent,expect
+0.000,5.000,start,still,hold still on the left mark,nothing
+5.000,5.300,quick,move 1,slide right 10 cm (quick),cursor moves right ~10 cm
+5.300,6.800,quick,pause,hold still on the right mark,cursor stops
+6.800,7.100,quick,move 2,slide left 10 cm (quick),cursor moves left ~10 cm
+7.100,8.600,quick,pause,hold still on the left mark,cursor stops
+8.600,8.900,quick,move 3,slide right 10 cm (quick),cursor moves right ~10 cm
+8.900,10.400,quick,pause,hold still on the right mark,cursor stops
+10.400,10.700,quick,move 4,slide left 10 cm (quick),cursor moves left ~10 cm
+10.700,12.199,quick,pause,hold still on the left mark,cursor stops
+12.199,12.500,quick,move 5,slide right 10 cm (quick),cursor moves right ~10 cm
+12.500,14.000,quick,pause,hold still on the right mark,cursor stops
+14.000,14.299,quick,move 6,slide left 10 cm (quick),cursor moves left ~10 cm
+14.299,15.800,quick,pause,hold still on the left mark,cursor stops
+15.800,19.799,quick,still,rest on the left mark,nothing
+19.799,20.399,normal,move 1,slide right 10 cm (normal),cursor moves right ~10 cm
+20.399,21.900,normal,pause,hold still on the right mark,cursor stops
+21.900,22.500,normal,move 2,slide left 10 cm (normal),cursor moves left ~10 cm
+22.500,24.000,normal,pause,hold still on the left mark,cursor stops
+24.000,24.600,normal,move 3,slide right 10 cm (normal),cursor moves right ~10 cm
+24.600,26.100,normal,pause,hold still on the right mark,cursor stops
+26.100,26.700,normal,move 4,slide left 10 cm (normal),cursor moves left ~10 cm
+26.700,28.200,normal,pause,hold still on the left mark,cursor stops
+28.200,28.800,normal,move 5,slide right 10 cm (normal),cursor moves right ~10 cm
+28.800,30.299,normal,pause,hold still on the right mark,cursor stops
+30.299,30.900,normal,move 6,slide left 10 cm (normal),cursor moves left ~10 cm
+30.900,32.399,normal,pause,hold still on the left mark,cursor stops
+32.399,36.400,normal,still,rest on the left mark,nothing
+36.400,37.900,slow,move 1,slide right 10 cm (slow),cursor moves right ~10 cm
+37.900,39.400,slow,pause,hold still on the right mark,cursor stops
+39.400,40.898,slow,move 2,slide left 10 cm (slow),cursor moves left ~10 cm
+40.898,42.399,slow,pause,hold still on the left mark,cursor stops
+42.399,43.899,slow,move 3,slide right 10 cm (slow),cursor moves right ~10 cm
+43.899,45.398,slow,pause,hold still on the right mark,cursor stops
+45.398,46.899,slow,move 4,slide left 10 cm (slow),cursor moves left ~10 cm
+46.899,48.399,slow,pause,hold still on the left mark,cursor stops
+48.399,49.898,slow,move 5,slide right 10 cm (slow),cursor moves right ~10 cm
+49.898,51.399,slow,pause,hold still on the right mark,cursor stops
+51.399,52.899,slow,move 6,slide left 10 cm (slow),cursor moves left ~10 cm
+52.899,54.399,slow,pause,hold still on the left mark,cursor stops
+54.399,58.399,slow,still,rest on the left mark,nothing
+58.399,61.899,very-slow,move 1,slide right 10 cm (very slow),cursor moves right ~10 cm
+61.899,63.399,very-slow,pause,hold still on the right mark,cursor stops
+63.399,66.898,very-slow,move 2,slide left 10 cm (very slow),cursor moves left ~10 cm
+66.898,68.398,very-slow,pause,hold still on the left mark,cursor stops
+68.398,71.897,very-slow,move 3,slide right 10 cm (very slow),cursor moves right ~10 cm
+71.897,73.398,very-slow,pause,hold still on the right mark,cursor stops
+73.398,76.898,very-slow,move 4,slide left 10 cm (very slow),cursor moves left ~10 cm
+76.898,78.398,very-slow,pause,hold still on the left mark,cursor stops
+78.398,81.898,very-slow,move 5,slide right 10 cm (very slow),cursor moves right ~10 cm
+81.898,83.398,very-slow,pause,hold still on the right mark,cursor stops
+83.398,86.896,very-slow,move 6,slide left 10 cm (very slow),cursor moves left ~10 cm
+86.896,88.397,very-slow,pause,hold still on the left mark,cursor stops
+88.397,92.397,very-slow,still,rest on the left mark,nothing
+92.397,100.397,tilt,tilt,rock the wrist slowly with no sliding,cursor stays put
+100.397,105.395,end,still,hold still (finishing),nothing
