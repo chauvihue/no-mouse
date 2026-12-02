@@ -28,7 +28,8 @@ constexpr uint8_t REG_USER_CTRL = 0x6A;
 constexpr uint8_t REG_PWR_MGMT_1 = 0x6B;
 constexpr uint8_t REG_FIFO_COUNT_H = 0x72;
 constexpr uint8_t REG_FIFO_R_W = 0x74;
-
+constexpr int PIN_SDA = 4;
+constexpr int PIN_SCL = 5;
 // Ranges match the Simulation's sensor model: accel +-8 g, gyro +-1000 deg/s.
 constexpr float ACCEL_LSB_PER_G = 4096.0f;
 constexpr float GYRO_LSB_PER_DPS = 32.8f;
@@ -139,7 +140,7 @@ bool drainFifo() {
 void setup() {
   Serial.setTxBufferSize(8192);  // printing queues instead of blocking the loop
   Serial.begin(BAUD_RATE);
-  Wire.begin(SDA, SCL);
+  Wire.begin(PIN_SDA, PIN_SCL);
   Wire.setClock(I2C_HZ);
   mpuReady = initMPU();
 }

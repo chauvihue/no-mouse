@@ -1,0 +1,155 @@
+// Live MPU-6050 readings on the SSD1306 OLED (ESP32).
+// Both devices share the I2C bus on SDA=21, SCL=22.
+// The same readings also go to serial (115200 baud) as t,ax,ay,az,gx,gy,gz,
+// the column order the Simulation's "Replay real data" import expects.
+
+#include <Arduino.h>
+#include <Wire.h>
+#include <SSD1306Wire.h>
+
+
+SSD1306Wire lcd(0x3c, SDA, SCL, GEOMETRY_128_64, I2C_ONE, 400000);
+
+constexpr uint8_t MPU_ADDR = 0x68;  // 0x69 if the AD0 pin is pulled high
+constexpr uint8_t REG_SMPLRT_DIV = 0x19;
+constexpr uint8_t REG_CONFIG = 0x1A;
+constexpr uint8_t REG_GYRO_CONFIG = 0x1B;
+constexpr uint8_t REG_ACCEL_CONFIG = 0x1C;
+constexpr uint8_t REG_ACCEL_XOUT_H = 0x3B;
+constexpr uint8_t REG_PWR_MGMT_1 = 0x6B;
+
+// Ranges set in initMPU(): accel +-2 g, gyro +-500 deg/s.
+constexpr float ACCEL_LSB_PER_G = 16384.0f;
+constexpr float GYRO_LSB_PER_DPS = 65.5f;
+
+constexpr uint32_t UPDATE_PERIOD_MS = 50;  // ~20 screen updates per second
+constexpr int MAX_FAILED_READS = 20;       // ~1 s of failed reads before re-initialising
+
+struct ImuReading {
+  float ax, ay, az;  // g
+  float gx, gy, gz;  // deg/s
+  float tempC;
+};
+
+bool mpuReady = false;
+
+bool writeRegister(uint8_t reg, uint8_t value) {
+  Wire.beginTransmission(MPU_ADDR);
+  Wire.write(reg);
+  Wire.write(value);
+  return Wire.endTransmission() == 0;
+}
+
+bool initMPU() {
+  return writeRegister(REG_PWR_MGMT_1, 0x01)     // wake up, clock from gyro X PLL
+      && writeRegister(REG_SMPLRT_DIV, 0x00)
+      && writeRegister(REG_CONFIG, 0x03)         // 44 Hz low-pass filter
+      && writeRegister(REG_GYRO_CONFIG, 0x08)    // +-500 deg/s
+      && writeRegister(REG_ACCEL_CONFIG, 0x00);  // +-2 g
+}
+
+bool readMPU(ImuReading &r) {
+  Wire.beginTransmission(MPU_ADDR);
+  Wire.write(REG_ACCEL_XOUT_H);
+  // Send a STOP here, not a repeated start (endTransmission(false)): on this
+  // board the repeated start gave timeouts and corrupt gyro bytes.
+  if (Wire.endTransmission() != 0) return false;
+  if (Wire.requestFrom(MPU_ADDR, (uint8_t)14) != 14) return false;
+
+  int16_t raw[7];  // ax, ay, az, temp, gx, gy, gz, each big-endian
+  for (int i = 0; i < 7; i++) {
+    uint8_t hi = Wire.read();
+    uint8_t lo = Wire.read();
+    raw[i] = (int16_t)((hi << 8) | lo);
+  }
+
+  r.ax = raw[0] / ACCEL_LSB_PER_G;
+  r.ay = raw[1] / ACCEL_LSB_PER_G;
+  r.az = raw[2] / ACCEL_LSB_PER_G;
+  r.tempC = raw[3] / 340.0f + 36.53f;
+  r.gx = raw[4] / GYRO_LSB_PER_DPS;
+  r.gy = raw[5] / GYRO_LSB_PER_DPS;
+  r.gz = raw[6] / GYRO_LSB_PER_DPS;
+  return true;
+}
+
+void showMessage(const char *line1, const char *line2) {
+  lcd.clear();
+  lcd.setTextAlignment(TEXT_ALIGN_LEFT);
+  lcd.drawString(0, 0, line1);
+  lcd.drawString(0, 13, line2);
+  lcd.display();
+}
+
+void drawRow(int y, const char *label, float accel, float gyro) {
+  char buf[12];
+  lcd.setTextAlignment(TEXT_ALIGN_LEFT);
+  lcd.drawString(0, y, label);
+  lcd.setTextAlignment(TEXT_ALIGN_RIGHT);
+  snprintf(buf, sizeof buf, "%+.2f", accel);
+  lcd.drawString(60, y, buf);
+  snprintf(buf, sizeof buf, "%+.1f", gyro);
+  lcd.drawString(127, y, buf);
+}
+
+void showReading(const ImuReading &r) {
+  char buf[20];
+  lcd.clear();
+
+  lcd.setTextAlignment(TEXT_ALIGN_RIGHT);
+  lcd.drawString(60, 0, "accel g");
+  lcd.drawString(127, 0, "gyro dps");
+  drawRow(12, "X", r.ax, r.gx);
+  drawRow(24, "Y", r.ay, r.gy);
+  drawRow(36, "Z", r.az, r.gz);
+
+  // |a| should read ~1.00 g when the sensor is still.
+  float mag = sqrtf(r.ax * r.ax + r.ay * r.ay + r.az * r.az);
+  lcd.setTextAlignment(TEXT_ALIGN_LEFT);
+  snprintf(buf, sizeof buf, "|a| %.2f g", mag);
+  lcd.drawString(0, 50, buf);
+  lcd.setTextAlignment(TEXT_ALIGN_RIGHT);
+  snprintf(buf, sizeof buf, "%.1f C", r.tempC);
+  lcd.drawString(127, 50, buf);
+
+  lcd.display();
+}
+
+void setup() {
+  Serial.begin(115200);
+  lcd.init();  // also starts the I2C bus on SDA/SCL at 400 kHz
+  lcd.flipScreenVertically();
+  lcd.setFont(ArialMT_Plain_10);
+
+  mpuReady = initMPU();
+  Serial.println("t,ax,ay,az,gx,gy,gz");
+}
+
+void loop() {
+  static uint32_t lastUpdate = 0;
+  if (millis() - lastUpdate < UPDATE_PERIOD_MS) return;
+  lastUpdate = millis();
+
+  if (!mpuReady) {
+    showMessage("MPU-6050 not found", "check wiring (0x68)");
+    delay(1000);
+    mpuReady = initMPU();
+    return;
+  }
+
+  // Skip the odd failed read; only treat the sensor as gone if reads keep failing.
+  static int failedReads = 0;
+  ImuReading r;
+  if (!readMPU(r)) {
+    if (++failedReads >= MAX_FAILED_READS) {
+      failedReads = 0;
+      mpuReady = false;
+    }
+    return;
+  }
+  failedReads = 0;
+
+  showReading(r);
+  Serial.printf("%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f\n", lastUpdate / 1000.0f,
+                r.ax, r.ay, r.az, r.gx, r.gy, r.gz);
+}
