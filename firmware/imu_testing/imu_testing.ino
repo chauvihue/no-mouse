@@ -1,4 +1,4 @@
-// Streams the MPU-6050 at 1 kHz over USB serial (ESP32, I2C on SDA=21, SCL=22).
+// Streams the MPU-6050 at 1 kHz over USB serial (ESP32, I2C on SDA=4, SCL=5).
 //
 // The sensor samples itself at exactly 1 kHz into its 1 KB FIFO (85 ms of data)
 // and the loop drains it in batches, so timing comes from the sensor's own clock
