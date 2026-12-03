@@ -22,10 +22,11 @@ import type { StrokeRun, DriftRun, ABResult } from '../harness/scenarios.ts';
 import { PlotBuffer, PlotView, CH } from './plots.ts';
 import { Recorder, SessionRecorder, download, parseImuCsv } from './csv.ts';
 import type { ReplayData } from './csv.ts';
-import { BAUD_RATE, SerialImuLink } from './serial.ts';
+import { SerialImuLink } from './serial.ts';
+import { BleImuLink } from './ble.ts';
 import { PanningGuide, nextTake, storeTake, localStamp, guideFileName } from './guide.ts';
 import type { GuideScript } from './guide.ts';
-import type { WebSerialPort } from './serial.ts';
+import type { ImuLink, WebSerialPort } from './serial.ts';
 import { ClickTester } from './clicktest.ts';
 import { theme, invalidateTheme, fingerColor, withAlpha } from './theme.ts';
 import { buildPipelineSliders, buildSimSliders, buildTapSliders } from './settings.ts';
@@ -100,7 +101,10 @@ let replay: { data: ReplayData; idx: number; playing: boolean; tracker: TapTrack
 
 // Live input from the real IMU. rateHz stays 0 until the board's sample rate has been
 // measured from the first readings; the pipeline only starts after that.
-const link = new SerialImuLink();
+// The board connects over USB serial or Bluetooth LE; `link` is whichever was used last.
+const serialLink = new SerialImuLink();
+const bleLink = new BleImuLink();
+let link: ImuLink = serialLink;
 const clickTest = new ClickTester(); // Live IMU card's "Click tester" (src/ui/clicktest.ts)
 // The tester's Model select and Teach profile drive the mouse's clicks too: the pipeline gets them as they change.
 let mouseClickModel: AnyClickModel | null = null;
@@ -883,7 +887,7 @@ $('rpTrain').addEventListener('click', () => {
   selectTab('clf');
 });
 
-// ───────────────────────── live IMU (ESP32 over USB serial) ─────────────────────────
+// ───────────────────────── live IMU (ESP32 over USB serial or Bluetooth) ─────────────────────────
 
 /** Short one-line status under the Connect row; err styles it as an error. */
 function liveMsg(msg: string, err = false): void {
@@ -894,20 +898,23 @@ function liveMsg(msg: string, err = false): void {
 
 const RATE_PROBE_N = 16; // readings used to measure the board's sample rate before the pipeline starts
 
-async function startLive(port?: WebSerialPort): Promise<void> {
+/** Connects over USB serial (`port`: a remembered one, else the chooser) or Bluetooth (always the chooser). */
+async function startLive(kind: 'serial' | 'ble', port?: WebSerialPort): Promise<void> {
   if (link.connected) return;
   liveMsg('Connecting…');
   try {
-    await link.connect(port);
+    if (kind === 'ble') await bleLink.connect();
+    else await serialLink.connect(port);
   } catch (err) {
     const e = err as Error;
-    liveMsg(e.name === 'NotFoundError' ? 'No port selected.'
-      : e.name === 'InvalidStateError' || e.name === 'NetworkError'
-        ? 'Port busy — close other serial apps'
-        : `Could not connect: ${e.message}`, e.name !== 'NotFoundError');
+    // Both choosers report a cancel as NotFoundError.
+    if (e.name === 'NotFoundError') liveMsg(kind === 'ble' ? 'No device selected.' : 'No port selected.');
+    else if (kind === 'serial' && (e.name === 'InvalidStateError' || e.name === 'NetworkError')) liveMsg('Port busy — close other serial apps', true);
+    else liveMsg(`Could not connect: ${e.message}`, true);
     updateLiveButtons();
     return;
   }
+  link = kind === 'ble' ? bleLink : serialLink;
   stopTest(false);
   exitReplay();
   if (document.pointerLockElement === desk) document.exitPointerLock();
@@ -952,12 +959,11 @@ function liveFrame(): void {
 
 function showLiveInfo(): void {
   if (!live?.rateHz) return;
-  const bad = link.badLines + link.serialErrors;
+  const health = link.health();
   const parts = [`≈${live.rateHz} Hz`];
   if (live.rateHz < 2.5 * P().tapHighpassHz) parts.push('low rate');
-  if (bad) parts.push(`${bad} bad lines`);
-  if (link.sensorNotes) parts.push(`${link.sensorNotes} sensor warnings`);
-  liveMsg(`Receiving ${parts.join(' · ')}`, bad > 0);
+  parts.push(...health.parts);
+  liveMsg(`Receiving ${parts.join(' · ')}`, health.error);
 }
 
 /** Leaves live mode (without closing the port) and goes back to the simulator. */
@@ -985,6 +991,7 @@ function useSimulation(): void {
 
 function updateLiveButtons(): void {
   $<HTMLButtonElement>('liveConnect').disabled = !SerialImuLink.supported || link.connected;
+  $<HTMLButtonElement>('liveConnectBle').disabled = !BleImuLink.supported || link.connected;
   $<HTMLButtonElement>('liveStop').disabled = !link.connected;
   guide.setAvailable(link.connected);
   $<HTMLInputElement>('recModeGuided').disabled = !link.connected;
@@ -993,12 +1000,15 @@ function updateLiveButtons(): void {
   clickTest.setAvailable(link.connected);
 }
 
-link.onClose = err => {
-  leaveLive();
-  updateLiveButtons();
-  liveMsg(err ? `Disconnected: ${err.replace(/\.$/, '')}` : 'Disconnected');
-};
-$('liveConnect').addEventListener('click', () => { void startLive(); });
+for (const l of [serialLink, bleLink]) {
+  l.onClose = err => {
+    leaveLive();
+    updateLiveButtons();
+    liveMsg(err ? `Disconnected: ${err.replace(/\.$/, '')}` : 'Disconnected');
+  };
+}
+$('liveConnect').addEventListener('click', () => { void startLive('serial'); });
+$('liveConnectBle').addEventListener('click', () => { void startLive('ble'); });
 $('liveStop').addEventListener('click', stopLiveInput);
 
 // ───────────────────────── accelerometer calibration (6 faces) ─────────────────────────
@@ -1169,7 +1179,7 @@ function render(): void {
     const silentS = (performance.now() - link.lastDataAt) / 1000;
     pill.textContent = silentS > 1.5 ? 'Live IMU · no data' : 'Live IMU · starting'; pill.className = 'pill cal';
     ovHTML = silentS > 1.5
-      ? `<div class="big">No data from the ESP32</div><div>Nothing received for ${silentS.toFixed(0)} s. Is the board running the IMU sketch at ${BAUD_RATE} baud?</div>`
+      ? `<div class="big">No data from the ESP32</div><div>Nothing received for ${silentS.toFixed(0)} s. ${link.noDataHint}</div>`
       : '<div class="big">Waiting for the ESP32…</div><div>measuring its sample rate</div>';
   } else if (out.phase === 'calibrating') {
     pill.textContent = `Calibrating ${Math.round(out.calibProgress * 100)} %`; pill.className = 'pill cal';
@@ -1394,11 +1404,12 @@ $('plotLegend').innerHTML = plotView.legendHTML();
 showOffsets();
 autoTrain();
 updateLiveButtons();
-if (!SerialImuLink.supported) {
+if (!SerialImuLink.supported && !BleImuLink.supported) {
   liveMsg('Needs Chrome or Edge');
-} else {
-  // a board this page was already allowed to use becomes the input straight away
-  void SerialImuLink.rememberedPort().then(p => { if (p) void startLive(p); });
+} else if (SerialImuLink.supported) {
+  // a USB board this page was already allowed to use becomes the input straight away
+  // (Bluetooth always goes through the chooser: Web Bluetooth can't reliably reconnect on its own)
+  void SerialImuLink.rememberedPort().then(p => { if (p) void startLive('serial', p); });
 }
 initInfo();
 requestAnimationFrame(t => { lastNow = t; requestAnimationFrame(rafLoop); });

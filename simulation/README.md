@@ -40,13 +40,15 @@ For the presentation, copy `dist/index.html` to the laptop. It has no dependenci
 
 ## Live IMU (real hardware)
 
-The **Live IMU** card (top of the right panel) swaps the simulated sensor for the real MPU-6050 on the ESP32. It reads the board's USB serial port straight from the browser (Web Serial), so it needs **Chrome or Edge**; Safari and Firefox stay on the simulation.
+The **Live IMU** card (top of the right panel) swaps the simulated sensor for the real MPU-6050 on the ESP32. It reads the board straight from the browser, over USB (Web Serial) or Bluetooth LE (Web Bluetooth), so it needs **Chrome or Edge**; Safari and Firefox stay on the simulation.
 
-1. Plug in the ESP32 running the `imu_testing` sketch. It streams the MPU-6050 at 1 kHz from the sensor's FIFO as `t,ax,ay,az,gx,gy,gz` lines at 921600 baud (±8 g, ±1000 °/s, 188 Hz low-pass, matching the simulated sensor). Close any other serial monitor, since only one program can hold the port.
-2. `npm run dev`, open the page in Chrome, click **Connect ESP32** and pick the USB serial port (`cu.wchusbserial…` on this board).
+1. Flash the ESP32 with the `imu_testing` sketch. It streams the MPU-6050 at 1 kHz from the sensor's FIFO (±8 g, ±1000 °/s, 188 Hz low-pass, matching the simulated sensor) both as `t,ax,ay,az,gx,gy,gz` lines at 921600 baud on USB and as binary packets over Bluetooth LE.
+2. `npm run dev` and open the page in Chrome. Then either:
+   - **Connect Bluetooth** and pick **no-mouse IMU**. The board then only needs power (a USB charger or battery), not a cable to the computer. Don't pair it in the computer's Bluetooth settings; the browser connects on its own.
+   - **Connect USB** and pick the USB serial port (`cu.wchusbserial…` on this board). Close any other serial monitor first, since only one program can hold the port.
 3. Keep the IMU still for about a second while it measures the board's sample rate and calibrates. The cursor then follows the real sensor.
 
-After the first connection, reloading the page reconnects to the same board on its own. **R** recalibrates; **Back to simulation** (or unplugging the board) returns to the simulator. Starting a precision test or tap training also switches back, since those need the simulated ground truth. *Export IMU data CSV* records the real readings too.
+The status line shows the sample rate and anything lost on the way: damaged lines on USB, skipped readings on Bluetooth (`src/ui/ble.ts` explains the packet format). After the first USB connection, reloading the page reconnects to the same board on its own; Bluetooth always goes through the device picker. **R** recalibrates; **Back to simulation** (or unplugging the board, or the Bluetooth link dropping) returns to the simulator. Starting a precision test or tap training also switches back, since those need the simulated ground truth. *Export IMU data CSV* records the real readings too.
 
 The pipeline takes its sample rate from the board's timestamps, so it runs at the 1 kHz it was designed for. Nothing else may use the I2C bus while streaming: refreshing an OLED on the same bus corrupted the FIFO reads, so the sketch no longer drives one.
 

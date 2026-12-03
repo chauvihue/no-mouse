@@ -11,6 +11,8 @@ import { HandModel, Script } from '../src/sim/hand.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { runDriftTest, runStrokeTest, runSwingTest, runTapTest, trainSimulated, collectTrainingTaps } from '../src/harness/scenarios.ts';
 import type { SwingRun } from '../src/harness/scenarios.ts';
+import { BlePacketReader, FRAME_BYTES, GYRO_LSB_PER_DPS, HEADER_BYTES } from '../src/ui/ble.ts';
+import type { ImuSample } from '../../algorithms/pipeline.ts';
 
 const f = (v: number, d = 2) => (isFinite(v) ? v.toFixed(d) : '—');
 const pipe: PipelineConfig = { ...DEFAULT_PIPELINE_CONFIG };
@@ -226,6 +228,39 @@ console.log('\n[7] MPU-6050 as measured on the wrist: vibration, gyro bias warm-
   const without = mean(SEEDS.map(s => pan({ ...pipe7, fusionMode: 'madgwick', enableSlideDetect: false }, s)));
   console.log(`    steady 20 cm pan (0.2 s up, 1.2 s gliding, 0.2 s down), Madgwick + stroke: ${f(withD, 1)} cm with the sliding detector, ${f(without, 1)} cm without`);
   check('Steady pans move the cursor (sliding detector)', withD > 15 && withD < 25, `${f(withD, 1)} cm measured for 20 cm (without the detector: ${f(without, 1)} cm)`);
+}
+
+// ── 8. Bluetooth packets from the firmware ─────────────────────────────────
+console.log('\n[8] Bluetooth LE packets: decoding and lost-reading count (src/ui/ble.ts)');
+{
+  // Builds a data packet byte for byte as imu_testing.ino does: uint32 LE index of the first
+  // reading, then each reading as 6 big-endian int16 counts (raw FIFO bytes).
+  const packet = (start: number, counts: number[][]): DataView => {
+    const v = new DataView(new ArrayBuffer(HEADER_BYTES + counts.length * FRAME_BYTES));
+    v.setUint32(0, start, true);
+    counts.forEach((c, i) => c.forEach((x, j) => v.setInt16(HEADER_BYTES + i * FRAME_BYTES + 2 * j, x, false)));
+    return v;
+  };
+  const got: ImuSample[] = [];
+  const reader = new BlePacketReader(s => got.push(s));
+  // -1 g on x, 1 g on z, -500 °/s on gx, the most negative count on gz
+  const r0 = [-4096, 2048, 4096, -16400, 328, -32768];
+  reader.push(packet(5000, [r0, [1, 2, 3, 4, 5, 6]]));
+  const s0 = got[0];
+  const close = (a: number, b: number) => Math.abs(a - b) < 1e-9;
+  check('BLE packet decodes to the same units as the serial lines', got.length === 2 && close(s0.t, 5) && close(got[1].t, 5.001)
+    && close(s0.ax, -1) && close(s0.ay, 0.5) && close(s0.az, 1) && close(s0.gx, -500) && close(s0.gy, 10) && close(s0.gz, -32768 / GYRO_LSB_PER_DPS),
+    `t ${got.map(s => s.t).join(', ')} s; ax ${f(s0.ax)}, ay ${f(s0.ay)}, az ${f(s0.az)} g; gx ${f(s0.gx)}, gy ${f(s0.gy)}, gz ${f(s0.gz)} °/s`);
+
+  reader.push(packet(5002, [r0]));       // follows on: nothing lost
+  reader.push(packet(5010, [r0, r0]));   // 5003..5009 never arrived
+  reader.push(packet(12, [r0]));         // board restarted its count: not a loss
+  reader.push(packet(13, [r0]));
+  reader.push(new DataView(new ArrayBuffer(HEADER_BYTES + 5))); // not whole readings
+  reader.push(new DataView(new ArrayBuffer(HEADER_BYTES)));     // header only
+  check('BLE gaps count as lost readings, restarts and bad packets are told apart',
+    reader.lostReadings === 7 && reader.badPackets === 2 && reader.received === 7 && got.length === 7 && reader.largestPacket === 2,
+    `${reader.lostReadings} lost (7 expected), ${reader.badPackets} bad packets (2), ${reader.received} readings passed on (7), largest packet ${reader.largestPacket} readings (2)`);
 }
 
 console.log(`\nDone in ${f((performance.now() - t0) / 1000, 1)} s — ${failures ? failures + ' check(s) FAILED' : 'all checks passed'}.`);

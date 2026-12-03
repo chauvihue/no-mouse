@@ -8,19 +8,20 @@ The real MPU-6050 now drives the cursor at 1,000 readings a second, using the ac
 
 | Area | State now |
 | --- | --- |
-| Sensor stream | ESP32 + MPU-6050 FIFO at 1 kHz, 921600 baud. 29,719 readings in 29.7 s, no gaps. |
-| Live input | The Simulation app reads the ESP32 over Web Serial (Chrome, Edge, Vivaldi). Damaged lines are dropped and counted. |
+| Sensor stream | ESP32 + MPU-6050 FIFO at 1 kHz, sent over USB (921600 baud; 29,719 readings in 29.7 s, no gaps) and over Bluetooth LE at the same time (running on the board since Dec 2 at ≈1000 Hz; losses not yet checked; board still powered over USB). |
+| Live input | The Simulation app reads the ESP32 over Web Serial (Connect USB) or Web Bluetooth (Connect Bluetooth), in Chrome, Edge or Vivaldi. Damaged lines (USB) and lost readings (Bluetooth) are counted in the status line. |
 | Default motion | Accel-only Kalman gravity filter + stroke tracker (push → brake → halt), deciding on a 12 Hz low-pass with thresholds relative to each stroke, learning the gravity leak at each stop, and a desk-vibration sliding detector so steady pans glide. |
 | Taps | Switched off (detection, click freeze, simulated tap jolts) until motion is right. Real sliding vibration alone sets the tap detector off. |
 | Testing | Simulator with a known true path + `npm run verify` (all checks pass). One real scripted recording (Nov 25), scored with npm run bench:real; the simulator's default sensor now copies its vibration, gyro drift and wobble. |
-| Waiting on | A second recording with a 5 s still start and \~1 s pauses, so the leak learner has stops to learn from. |
+| Waiting on | A second recording with a 5 s still start and \~1 s pauses, so the leak learner has stops to learn from. Bluetooth already arrives at ≈1000 Hz; still to check: readings lost over a longer run, and a run on a power bank with no cable. |
 
 ## Milestones so far
 
-Eight milestones in about a week took the project from an empty sketch to a live, accelerometer-only wrist mouse. Dates before Nov 25 are reconstructed from session notes and are approximate (≈).
+Nine milestones in about two weeks took the project from an empty sketch to a live, accelerometer-only wrist mouse that streams over Bluetooth. Dates before Nov 25 are reconstructed from session notes and are approximate (≈).
 
 | Date | Milestone | Result |
 | --- | --- | --- |
+| Dec 2 | Bluetooth stream | Readings reach the app over Bluetooth LE (Connect Bluetooth, Web Bluetooth) from the real board, so the data link no longer depends on the USB cable. The app measures ≈1000 Hz, the sensor's full rate. The board was still powered over USB; losses not yet checked. |
 | Nov 25 | Stroke tracker | New motion model: push sets direction, braking ends the stroke at exactly zero speed. Now the app's default. Taps switched off. |
 | ≈ Nov 21 | Clean live data | "Messy data while still" traced to the browser's 255-byte serial buffer overflowing. Fixed with a 64 KB buffer + a parser that drops glued lines. Confirmed clean. |
 | ≈ Nov 21 | Corner-sticking fixed (gyro mode) | Tilt-proof rest test (step 4b) breaks the tilt-error deadlock. A 2° hidden tilt now moves the cursor 5 px instead of pinning it for 24 s. |
@@ -32,18 +33,23 @@ Eight milestones in about a week took the project from an empty sketch to a live
 
 ## Hardware and firmware
 
-The firmware (`imu_testing/imu_testing.ino`) does one job: stream every MPU-6050 sample, 1,000 a second, as a text line over USB. All processing happens on the computer, in the Simulation app.
+The firmware (`imu_testing/imu_testing.ino`) does one job: stream every MPU-6050 sample, 1,000 a second, as a text line over USB and as binary packets over Bluetooth LE, both at once. All processing happens on the computer, in the Simulation app.
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| Board | ESP32 dev board, CH340 USB (`/dev/cu.wchusbserial310`) | — |
-| Sensor | MPU-6050 at I2C 0x68, SDA 21 / SCL 22 | The SSD1306 OLED (0x3C) is still wired but not driven. |
-| Build | PlatformIO, `src_dir = .`; `pio` at `~/.platformio/penv/bin/pio` | `pio` is not on PATH. |
+| Board | ESP32-S3 DevKitC on its built-in USB port (default env `esp32s3`) or its CP2102N port (`esp32s3_uart`); the original ESP32 dev board with CH340 (`/dev/cu.wchusbserial310`) still builds with `-e esp32dev` | The S3 has Bluetooth LE only (no Classic Bluetooth), so a "Bluetooth serial port" is not an option. |
+| Sensor | MPU-6050 at I2C 0x68, SDA 8 / SCL 17 (`SDA_PIN` / `SCL_PIN`) | The SSD1306 OLED (0x3C) is still wired but not driven. |
+| Build | PlatformIO, `src_dir = .`; `pio` at `~/.platformio/penv/bin/pio` (Mac) or `~/.platformio/penv/Scripts/pio.exe` (Windows) | `pio` is not on PATH. Arduino-ESP32 core 3.3. |
+| Firmware size | S3: 53% of flash, 9% of RAM. ESP32: 96% of flash, 13% of RAM | The ESP32's Bluetooth stack (Bluedroid) is large: little room is left on that board. |
 | Sample rate | 1 kHz (SMPLRT\_DIV 0, DLPF\_CFG 1 ≈ 188 Hz) | Fast enough for strokes and taps; matches the simulator. |
 | Ranges | ±8 g (4096 LSB/g), ±1000 °/s (32.8 LSB/°/s) | Headroom for flicks and taps; matches the simulator. |
 | Read path | FIFO, 12-byte frames, drained every 5 ms; overflow → restart + `#` note | Polling registers can't keep 1 kHz without gaps. |
 | I2C | 400 kHz, STOP before every register read | Repeated start gave timeouts and 0xFEFE garbage. |
-| Serial | 921600 baud, 8 KB TX buffer | 1,000 lines of \~48 characters a second doesn't fit in 115200. |
+| Serial | 921600 baud, 8 KB TX buffer; `STREAM_OVER_SERIAL = false` turns the readings off (`#` notes stay) | 1,000 lines of \~48 characters a second doesn't fit in 115200. |
+| Bluetooth LE | Advertises as "no-mouse IMU". Data notifications: 4-byte index of the first reading + up to 20 raw 12-byte FIFO frames (244 bytes, one every 20 ms). Status notifications: the `#` notes as text. Asks for a 7.5–15 ms connection interval | Text at 1 kHz (about 48 KB/s) is too much for BLE; raw frames need about 12 KB/s. The index makes lost readings countable. |
+| BLE idle links | The board drops a link after 3 s without a keepalive (the app writes one every second) or when nothing has subscribed to the readings 5 s after connecting, then advertises again | Windows keeps the radio link open after the program using it closes, so the board would stay "connected" and never be found again. |
+| BLE library | The core's own `BLE` library: NimBLE underneath on the S3, Bluedroid on the ESP32 | Nothing to install. NimBLE-Arduino was tried first and dropped (see What didn't work). |
+| BLE packet size | 20 readings need an MTU of 247, which the computer negotiates; with less, the board sends fewer readings per packet | The board prints `# Bluetooth: MTU …` on serial; the app flags "small packets". At MTU 23 (1 reading per packet) 1 kHz can't fit. |
 | Line format | `t,ax,ay,az,gx,gy,gz` (s, g, °/s) | Timestamps come from the sample counter, so gaps are visible. |
 
 ## Data collection techniques
@@ -53,7 +59,7 @@ We collect data five ways. Only the simulator knows the true hand path, so only 
 | Technique | What it gives | Use it to |
 | --- | --- | --- |
 | Direct serial capture (pyserial script) | The raw stream, board reset through RTS | Tell sensor problems from browser problems: check rate, 1 ms timestamp steps, jumps. |
-| Live mode (Connect ESP32) | Real readings into the app; a Data health line counts readings, damaged lines, firmware notes | Try changes on the real hand at once. |
+| Live mode (Connect USB or Bluetooth) | Real readings into the app; a Data health line counts readings, damaged lines (USB), lost readings and small packets (Bluetooth), firmware notes | Try changes on the real hand at once; over Bluetooth, without a cable. |
 | ● Record → `imu_session_<time>.csv` | Every sample up to 10 min: raw `t, ax…gz` + what the pipeline made of it (`lin`, `vel`, `pos`) + cursor + still/frozen flags + a header naming the mode | Keep real sessions for offline analysis and replay. |
 | Replay real data + Compare cursor modes | A recording re-run through 6 setups (3 gravity filters × 2 motion models): still %, time at screen edge, cursor path, start→end, top speed | Compare methods on the same real motion. |
 | Simulator ground truth | MPU-6050 noise, offsets, bias drift, plus the vibration, gyro warm-up and 0.8° wobble measured on the real wrist, on a known path; scripted strokes and a mouse-driven hand; 5 seeds per test | Measure error in cm and degrees; run `npm run verify`. |
@@ -144,6 +150,7 @@ The stroke tracker beats plain double integration on every simulated test except
 - Browser parser on simulated byte loss: 0 implausible jumps, against 2–4 spikes of up to 6 g before the fix.
 - Real at-rest recording with a 2° hidden tilt (Madgwick): before 4b, pinned to an edge for 24 s; after, 5 px.
 - `npm run verify`: 6 sections, all checks pass (ideal path, ZUPT drift, tilt runaway, tap classification, mousing regression, motion model incl. edge bounce).
+- Bluetooth packets (Dec 1, verify section 8, now 19 checks): packets built byte for byte like the firmware's decode to the same units as the serial lines; a 7-reading gap counts as 7 lost, a board restart (index going back) is not counted as a loss, and 2 malformed packets count as bad. Both firmware builds compile with 0 warnings. On the board (Dec 2) it connects and streams at ≈1000 Hz (board powered over USB); readings lost and packet size are not written down yet.
 
 ### Real recording 1 (Nov 25)
 
@@ -214,6 +221,7 @@ Most failures came from one of three things: shared I2C traffic, a buffer too sm
 
 | What went wrong | Root cause | Fix or lesson |
 | --- | --- | --- |
+| NimBLE-Arduino 1.4.3 for the Bluetooth stream: compiled, but with dozens of "CONFIG\_BT\_NIMBLE\_… redefined" warnings | Arduino core 3.3 already runs NimBLE as the S3's Bluetooth stack, so the library put a second copy of it into the firmware; that could misbehave at runtime | Use the core's own `BLE` library: 0 warnings, no dependency, and it also builds for the original ESP32 (Bluedroid). Lesson: check which stack the core ships (`sdkconfig.h`) before adding a BLE library. |
 | Live: cursor moved on tilt, not on pan | "A hand doesn't glide" (120 ms) erased steady pans, and the end-of-pan braking read as a push back; 4b re-levelled the start of slow pushes away as tilt; accel-only can't tell tilt from push | Sliding detector lets pans glide; 4b waits 200 ms before re-levelling; the tilt-undo rule counts only pushing time. Tilt in accel-only mode remains. |
 | Ending strokes when the vibration stops (tried) | The real hand vibrates \~90% of the time in back-and-forth, so leaked speed lived on; rest read as sliding 10% of the time | Dropped: real accel-only nonstop drift 77 → 180 cm with it. |
 | Accel-only gravity re-taken from one noisy reading | When a "stroke" turned out to be a tilt, gravity was set from that single sample; with vibration it can be 0.1 g off | Take the last \~100 ms average: simulated sideways spread 22.8 → 2.1 cm. |
@@ -251,6 +259,15 @@ The priority is perfecting motion on real data; taps wait until then.
 - [ ] Later: tell flicks from finger taps, then switch taps back on.
 - [ ] Later: port the pipeline to the ESP32 (it is written allocation-free for that).
 
+New from the Bluetooth stream (Dec 1):
+
+- [x] First run on the board: flash, Connect Bluetooth in Chrome or Edge, readings arrive (Dec 2).
+- [x] Sample rate over Bluetooth: ≈1000 Hz, the full rate (Dec 2, board on USB power).
+- [ ] After a few minutes, check the status line for readings lost and "small packets", and note the MTU the serial monitor prints.
+- [ ] Run it on a power bank or battery with no cable to the computer, and record a session over Bluetooth to compare with a USB one.
+- [ ] If readings are lost steadily: find out whether Windows accepted the 7.5–15 ms interval and an MTU of 247; fewer readings per second is the fallback.
+- [ ] Measure the added delay (packets of 20 readings mean up to 20 ms, plus the connection interval) and check that the cursor still feels direct.
+
 New from real recording 1:
 
 - [x] Learn the gravity leak from each stroke: every halt is a moment of known zero speed, so the speed left over says how much gravity leaked in. Subtract that estimate from later strokes.
@@ -273,6 +290,8 @@ Every step gets a row here, newest first, with what changed and what the numbers
 
 | Date | Change | Why / result |
 | --- | --- | --- |
+| Dec 2 | Bluetooth stream tried on the board. Firmware additions: idle links are dropped (keepalive characteristic, written by the app every second; subscription check 5 s after connecting); I2C moved to SDA 8 / SCL 17; default target is now the S3's built-in USB port (`esp32s3_uart` for the CP2102N port), where serial no longer waits when nobody reads the port, which had starved Bluetooth. | It runs: Connect Bluetooth finds "no-mouse IMU" and readings reach the app at ≈1000 Hz, so Windows keeps up with the full rate. The board was still powered over USB. Not yet measured: readings lost, packet size (MTU), delay, running on a power bank. |
+| Dec 1 | Bluetooth LE stream. Firmware: every reading also goes out over BLE as "no-mouse IMU" (packets of up to 20 raw FIFO readings behind a 4-byte index, about 12 KB/s; `#` notes on a status characteristic; asks for a 7.5–15 ms interval), using the core's own BLE library. USB serial unchanged. App: Connect USB (was Connect ESP32) and Connect Bluetooth (Web Bluetooth, new src/ui/ble.ts); both links share one interface, and the status line shows lost readings and small packets. Docs: firmware README (UUIDs, packet layout), Simulation README, info text; I2C pins corrected to SDA 4 / SCL 5. | The USB cable tied the wrist to the computer. Chose BLE over WiFi: no network setup (eduroam blocks device-to-device), the laptop keeps its internet, lower power for a battery. Text lines (about 48 KB/s) are too much for BLE, so binary packets. NimBLE-Arduino 1.4.3 tried first and dropped: a second copy of the core's own NimBLE stack. Both boards build with 0 warnings (S3 53% flash; ESP32 96%); typecheck, verify 19/19 (2 new packet checks) and build pass. Not yet tried with the board. |
 | Nov 29 | The mouse now clicks with the model chosen in the Click tester (new pipeline option clickSource: model \| legacy; app default model with clicks and the click freeze on). An accepted click rolls the cursor back to 20 ms before the tap peak and holds it 80 ms, so the 150 ms decision delay doesn't nudge the cursor. The simulator's fake taps still use the legacy trigger. | Panning takes with clicks on (default model): 3 false clicks in 3.5 min (0.85/min), settled displacement change 0.0% / -0.2%, cursor frozen 0.24 s of 105 s. Full-pipeline clicks match the Click tester exactly for all three models (clicks2 Nov 27: 39/40, side 92.3%; Nov 28: 40/40, side 95.0%). bench:pan with clicks off identical to before. Checks: verify, replay (new check 10), tsc, build pass. Not tried with the board; mouse sensitivity fixed at 1x. |
 | Nov 29 | Click tester now has a Model select: Original (Nov 27), Tilt check (9 gate features, absolute side), Tilt + typical tap (default). Models live in algorithms/clicks/models/; Teach profiles stored per model (wml.clickProfile.v1.\<id>), the old profile migrates to Original. train-clicks gained --name / --side=absolute. (A revert of the typical-tap change was started and stopped; files restored from backup first.) | Original run by the new detector is bit-identical to the Nov 27 code (24 comparison runs). Replay, no Teach: false events in v2 non-click windows Original 24 / 31, both tilt models 12 / 18 (Nov 27 / Nov 28 take; tilt numbers are on training data). v1 take 2 detected: Original 36/40, tilt models 34/40. Checks: replay (all models), tsc, verify, build pass. Note: the main mouse uses its own tap pipeline, not these models. |
 | Nov 29 | Built both winners into the click detector (not committed): tilt features gAngPre/gAngPost + prelf in the tap gate (detector keeps raw accel), and side measured relative to a reference tap (Teach sets it; training median as fallback). Model retrained (9 gate features). | Leave-one-take-out, old to new: false events in v2 non-click windows 17 to 11 (Nov 27) and 31 to 20 (Nov 28); palm taps 5/6 to 0, slide 4 to 1, lift 6 to 4; thumb and other-finger unchanged. Detection unchanged except v1 take 2 (34 to 32 of 40). Side change gave no gain: identical without Teach, 93% vs 94% with a simulated Teach (the offline 96% used each take's full median, which a 10-tap Teach can't match). Old Teach profiles now keep only their gate shift and amplitude floor. Checks: replay 7/7, tsc, verify, build all pass. Replay check 6: a taught profile raises panning events 3 to 13 on take 2. |

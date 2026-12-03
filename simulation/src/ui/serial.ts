@@ -107,13 +107,32 @@ interface WebSerial {
 }
 const webSerial = (): WebSerial | undefined => (navigator as Navigator & { serial?: WebSerial }).serial;
 
+/** What the app needs from a live connection to the board (USB serial here, Bluetooth in ble.ts). */
+export interface ImuLink {
+  /** Parsed readings waiting to be fed to the pipeline; the UI drains it every frame. */
+  readonly queue: ImuSample[];
+  /** performance.now() of the last reading. */
+  readonly lastDataAt: number;
+  readonly connected: boolean;
+  /** Called once the link has closed: error is null when disconnect() closed it. */
+  onClose: ((error: string | null) => void) | null;
+  disconnect(): Promise<void>;
+  /** Status-line notes such as "3 bad lines"; error is true when data was lost or damaged. */
+  health(): { parts: string[]; error: boolean };
+  /** What to check when no readings arrive. */
+  readonly noDataHint: string;
+}
+
+/** "1 bad line", "3 bad lines". */
+export const count = (n: number, what: string): string => `${n} ${what}${n === 1 ? '' : 's'}`;
+
 export const BAUD_RATE = 921600; // 1000 lines/s of ~48 characters needs more than 115200 baud
 // The browser's default receive buffer is 255 bytes, about 5 ms of this stream: any hiccup
 // on the page overflows it and the operating system drops data. 64 KB covers over a second.
 const BUFFER_SIZE = 1 << 16;
-const MAX_QUEUE = 20000; // readings kept if the UI stops draining the queue
+export const MAX_QUEUE = 20000; // readings kept if the UI stops draining the queue
 
-export class SerialImuLink {
+export class SerialImuLink implements ImuLink {
   /** Parsed readings waiting to be fed to the pipeline; the UI drains it every frame. */
   readonly queue: ImuSample[] = [];
   lastDataAt = 0; // performance.now() of the last reading
@@ -139,6 +158,16 @@ export class SerialImuLink {
   get badLines(): number { return this.parser.badLines; }
   get sensorNotes(): number { return this.parser.sensorNotes; }
   get lastSensorNote(): string { return this.parser.lastSensorNote; }
+
+  health(): { parts: string[]; error: boolean } {
+    const bad = this.badLines + this.serialErrors;
+    const parts: string[] = [];
+    if (bad) parts.push(count(bad, 'bad line'));
+    if (this.sensorNotes) parts.push(count(this.sensorNotes, 'sensor warning'));
+    return { parts, error: bad > 0 };
+  }
+
+  readonly noDataHint = `Is the board running the IMU sketch at ${BAUD_RATE} baud?`;
 
   private newParser(): SerialStreamParser {
     return new SerialStreamParser(s => {
