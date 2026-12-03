@@ -1,0 +1,86 @@
+t_start_s,t_end_s,section,step,intent,expect
+0.000,5.000,start,still,rest and keep the hand still,nothing
+5.000,6.000,left,click 1,tap index,left click
+6.000,7.500,left,pause,relax and keep the hand still,no click
+7.500,8.500,left,click 2,tap index,left click
+8.500,10.000,left,pause,relax and keep the hand still,no click
+10.000,11.000,left,click 3,tap index,left click
+11.000,12.499,left,pause,relax and keep the hand still,no click
+12.499,13.499,left,click 4,tap index,left click
+13.499,14.999,left,pause,relax and keep the hand still,no click
+14.999,15.999,left,click 5,tap index,left click
+15.999,17.499,left,pause,relax and keep the hand still,no click
+17.499,18.499,left,click 6,tap index,left click
+18.499,19.999,left,pause,relax and keep the hand still,no click
+19.999,20.999,left,click 7,tap index,left click
+20.999,22.499,left,pause,relax and keep the hand still,no click
+22.499,23.499,left,click 8,tap index,left click
+23.499,24.999,left,pause,relax and keep the hand still,no click
+24.999,25.998,left,click 9,tap index,left click
+25.998,27.498,left,pause,relax and keep the hand still,no click
+27.498,28.498,left,click 10,tap index,left click
+28.498,29.998,left,pause,relax and keep the hand still,no click
+29.998,33.998,left,still,rest and keep the hand still,nothing
+33.998,34.998,right,click 1,tap pinky,right click
+34.998,36.498,right,pause,relax and keep the hand still,no click
+36.498,37.498,right,click 2,tap pinky,right click
+37.498,38.997,right,pause,relax and keep the hand still,no click
+38.997,39.997,right,click 3,tap pinky,right click
+39.997,41.497,right,pause,relax and keep the hand still,no click
+41.497,42.497,right,click 4,tap pinky,right click
+42.497,43.997,right,pause,relax and keep the hand still,no click
+43.997,44.997,right,click 5,tap pinky,right click
+44.997,46.497,right,pause,relax and keep the hand still,no click
+46.497,47.497,right,click 6,tap pinky,right click
+47.497,48.997,right,pause,relax and keep the hand still,no click
+48.997,49.996,right,click 7,tap pinky,right click
+49.996,51.496,right,pause,relax and keep the hand still,no click
+51.496,52.496,right,click 8,tap pinky,right click
+52.496,53.996,right,pause,relax and keep the hand still,no click
+53.996,54.996,right,click 9,tap pinky,right click
+54.996,56.496,right,pause,relax and keep the hand still,no click
+56.496,57.496,right,click 10,tap pinky,right click
+57.496,58.996,right,pause,relax and keep the hand still,no click
+58.996,62.995,right,still,rest and keep the hand still,nothing
+62.995,63.995,mixed,click 1,tap index,left click
+63.995,65.495,mixed,pause,relax and keep the hand still,no click
+65.495,66.495,mixed,click 2,tap index,left click
+66.495,67.995,mixed,pause,relax and keep the hand still,no click
+67.995,68.995,mixed,click 3,tap pinky,right click
+68.995,70.495,mixed,pause,relax and keep the hand still,no click
+70.495,71.495,mixed,click 4,tap pinky,right click
+71.495,72.994,mixed,pause,relax and keep the hand still,no click
+72.994,73.994,mixed,click 5,tap pinky,right click
+73.994,75.494,mixed,pause,relax and keep the hand still,no click
+75.494,76.494,mixed,click 6,tap index,left click
+76.494,77.994,mixed,pause,relax and keep the hand still,no click
+77.994,78.994,mixed,click 7,tap index,left click
+78.994,80.494,mixed,pause,relax and keep the hand still,no click
+80.494,81.494,mixed,click 8,tap index,left click
+81.494,82.994,mixed,pause,relax and keep the hand still,no click
+82.994,83.994,mixed,click 9,tap pinky,right click
+83.994,85.493,mixed,pause,relax and keep the hand still,no click
+85.493,86.493,mixed,click 10,tap pinky,right click
+86.493,87.993,mixed,pause,relax and keep the hand still,no click
+87.993,88.993,mixed,click 11,tap pinky,right click
+88.993,90.493,mixed,pause,relax and keep the hand still,no click
+90.493,91.493,mixed,click 12,tap index,left click
+91.493,92.993,mixed,pause,relax and keep the hand still,no click
+92.993,93.993,mixed,click 13,tap pinky,right click
+93.993,95.492,mixed,pause,relax and keep the hand still,no click
+95.492,96.492,mixed,click 14,tap index,left click
+96.492,97.992,mixed,pause,relax and keep the hand still,no click
+97.992,98.992,mixed,click 15,tap index,left click
+98.992,100.492,mixed,pause,relax and keep the hand still,no click
+100.492,101.492,mixed,click 16,tap pinky,right click
+101.492,102.992,mixed,pause,relax and keep the hand still,no click
+102.992,103.992,mixed,click 17,tap pinky,right click
+103.992,105.492,mixed,pause,relax and keep the hand still,no click
+105.492,106.491,mixed,click 18,tap index,left click
+106.491,107.991,mixed,pause,relax and keep the hand still,no click
+107.991,108.991,mixed,click 19,tap index,left click
+108.991,110.491,mixed,pause,relax and keep the hand still,no click
+110.491,111.491,mixed,click 20,tap pinky,right click
+111.491,112.991,mixed,pause,relax and keep the hand still,no click
+112.991,116.990,mixed,still,rest and keep the hand still,nothing
+116.990,121.989,end,still,hold still (finishing),nothing

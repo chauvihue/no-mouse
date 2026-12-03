@@ -1,0 +1,10 @@
+t_start_s,t_end_s,section,step,intent,expect
+0.000,1.000,gap,free,free (not scripted or not confirmed),unknown
+1.000,12.500,right-left,phase,slide right and left 10 cm between marks,cursor moves right and left ~10 cm
+12.500,16.300,gap,free,free (not scripted or not confirmed),unknown
+16.300,27.600,forward-back,phase,slide forward and back 10 cm between marks,cursor moves up and down ~10 cm
+27.600,41.500,gap,free,free (not scripted or not confirmed),unknown
+41.500,47.500,flicks,phase,quick short flicks of about 5 cm,cursor moves ~5 cm per flick
+47.500,50.500,gap,free,free (not scripted or not confirmed),unknown
+50.500,54.000,nonstop-lr,phase,slide left and right nonstop 10 cm,cursor swings left and right ~10 cm
+54.000,73.727,gap,free,free (not scripted or not confirmed),unknown
