@@ -18,11 +18,12 @@ namespace cfg {
 
 // ---------------- Pins (ESP32-S3-DevKitC-1) ----------------
 // Avoid GPIO 19/20 (USB D-/D+), 0/3/45/46 (strapping) and 35-37 (octal flash/PSRAM).
+// SDA/SCL match firmware/imu_testing (the wiring on the team's board).
 constexpr int PIN_SDA = 8;
-constexpr int PIN_SCL = 9;
+constexpr int PIN_SCL = 17;
 constexpr int PIN_CLUTCH = 4;        // hold = cursor frozen, release = resume
 constexpr int PIN_LEFT_CLICK = 18;
-constexpr int PIN_RIGHT_CLICK = 17;
+constexpr int PIN_RIGHT_CLICK = 16;
 constexpr int PIN_LED = LED_BUILTIN; // on-board RGB LED (the core drives it as white); lit when BLE connected
 constexpr bool BUTTONS_ACTIVE_LOW = true;  // buttons wired pin -> GND, internal pull-up
 constexpr uint32_t DEBOUNCE_MS = 15;

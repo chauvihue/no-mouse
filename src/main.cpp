@@ -89,6 +89,11 @@ void handleSerial() {
 
 void setup() {
   Serial.setTxBufferSize(4096);  // logging at 250 Hz must not block the loop
+#if ARDUINO_USB_CDC_ON_BOOT && ARDUINO_USB_MODE
+  // On the S3's built-in USB, a full buffer (cable plugged in but no program
+  // reading the port) makes every print wait. Drop the text instead.
+  Serial.setTxTimeoutMs(0);
+#endif
   Serial.begin(cfg::SERIAL_BAUD);
   delay(200);
   Serial.println("\n=== No Mouse ===");
@@ -97,6 +102,11 @@ void setup() {
   btnClutch.begin(cfg::PIN_CLUTCH, cfg::BUTTONS_ACTIVE_LOW, cfg::DEBOUNCE_MS);
   btnLeft.begin(cfg::PIN_LEFT_CLICK, cfg::BUTTONS_ACTIVE_LOW, cfg::DEBOUNCE_MS);
   btnRight.begin(cfg::PIN_RIGHT_CLICK, cfg::BUTTONS_ACTIVE_LOW, cfg::DEBOUNCE_MS);
+
+  // Start Bluetooth first, so "No Mouse" can be paired even while the sensor
+  // check or calibration below is still waiting.
+  hid.begin();
+  Serial.printf("Bluetooth: advertising as \"%s\"\n", cfg::BLE_NAME);
 
   Wire.begin(cfg::PIN_SDA, cfg::PIN_SCL);
   Wire.setClock(cfg::I2C_HZ);
@@ -111,7 +121,6 @@ void setup() {
   mapper.setMode(cfg::DEFAULT_MODE);
   Serial.printf("Mode: %s\n", modeName(mapper.mode()));
 
-  hid.begin();
   logger.setEnabled(cfg::LOG_AT_BOOT);
   printHelp();
 }
@@ -162,6 +171,13 @@ void loop() {
   if (hid.clutched()) mapper.reset();
   hid.addMotion(rate, dt, nowMs);
 
-  digitalWrite(cfg::PIN_LED, hid.connected() ? HIGH : LOW);
+  // The S3's LED is an addressable RGB LED: only write it when the state changes.
+  static int ledState = -1;
+  int ledNow = hid.connected() ? HIGH : LOW;
+  if (ledNow != ledState) {
+    ledState = ledNow;
+    digitalWrite(cfg::PIN_LED, ledNow);
+    Serial.println(ledNow ? "Bluetooth: connected" : "Bluetooth: waiting for connection");
+  }
   logger.log(nowUs, s, m, mapper, rate, hid.clutched());
 }

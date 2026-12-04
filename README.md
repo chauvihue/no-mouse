@@ -47,14 +47,14 @@ no-mouse/                      ← open this folder in VS Code (PlatformIO)
 
 ## Hardware
 
-Board: **ESP32-S3-DevKitC-1** with a WROOM-2 module (octal flash).
+Board: **ESP32-S3-DevKitC-1**. The I2C pins match the team's streamer firmware (`firmware/imu_testing`), so both run on the same wiring.
 
 | MPU-6050 | ESP32-S3 |
 |---|---|
 | VCC | 3.3V |
 | GND | GND |
 | SDA | GPIO 8 |
-| SCL | GPIO 9 |
+| SCL | GPIO 17 |
 | AD0 | GND |
 
 Each button connects its GPIO pin to GND (internal pull-ups are used):
@@ -63,11 +63,11 @@ Each button connects its GPIO pin to GND (internal pull-ups are used):
 |---|---|
 | Clutch (hold to freeze the cursor and reposition the hand) | 4 |
 | Left click | 18 |
-| Right click | 17 |
+| Right click | 16 |
 
 The on-board RGB LED lights while Bluetooth is connected and blinks during calibration.
 
-When moving a pin in `src/config.h`, avoid GPIO 19/20 (USB D-/D+), 0, 3, 45 and 46 (strapping pins) and 35–37 (used by the octal flash/PSRAM). GPIO 22–25 don't exist on the S3.
+When moving a pin in `src/config.h`, avoid GPIO 19/20 (USB D-/D+), 0, 3, 45 and 46 (strapping pins) and 35–37 (used by octal flash/PSRAM on some modules). GPIO 22–25 don't exist on the S3.
 
 Mount the IMU rigidly on the **back of the hand**, not the wrist strap. Any wobble shows up as fake acceleration.
 
@@ -85,9 +85,9 @@ Switch between them in the PlatformIO status bar (the `env:` selector), or from 
 1. In VS Code, open the `no-mouse/` folder (the one containing `platformio.ini`).
 2. Click **Build** (✓ in the status bar). The first build downloads the ESP32 toolchain, the Arduino framework (which provides `Arduino.h` and `Wire.h`) and the libraries in `lib_deps` (ESP32-BLE-Mouse for `no_mouse`, the Adafruit MPU6050 libraries for `imu_test`).
    - The platform is pinned to `espressif32@^6.9.0`, which uses Arduino-ESP32 core 2.0.x. Don't upgrade to a core 3.x platform: ESP32-BLE-Mouse doesn't compile there.
-   - `board_build.arduino.memory_type = opi_opi` is for the WROOM-2's octal flash. If the board uploads but won't boot, try `board_build.flash_mode = opi`.
-3. Plug into the USB connector labelled **UART** (`ARDUINO_USB_CDC_ON_BOOT=0` sends serial output there). Click **Upload** (→), then **Serial Monitor** (plug icon). The monitor speed is set per build.
-4. Hold your hand still in a neutral pose until it prints `Calibrated.` In the monitor, type `h` for commands.
+   - The flash settings (`board_upload.flash_size = 4MB`, default flash mode) are the ones `firmware/imu_testing` already runs with on the team's board.
+3. Plug into the board's built-in **USB** connector (Windows shows it as "USB Serial Device (COMx)"). `ARDUINO_USB_CDC_ON_BOOT=1` sends serial output there; set it to 0 in `platformio.ini` if you use the connector labelled **UART** instead. Click **Upload** (→), then **Serial Monitor** (plug icon). The monitor speed is set per build. Opening the monitor may restart the board, which then calibrates again.
+4. The board starts Bluetooth first (`Bluetooth: advertising as "No Mouse"`), then looks for the IMU. Hold your hand still in a neutral pose until it prints `Calibrated.` In the monitor, type `h` for commands.
 5. On the laptop, pair **"No Mouse"** in the Bluetooth settings.
 6. **Turn off the OS's pointer acceleration.** On Windows that is "Enhance pointer precision"; on macOS, set tracking speed low or use a tool that disables acceleration. The firmware already applies its own gain curve, and two curves stacked feel unpredictable.
 
@@ -95,7 +95,7 @@ Serial commands: `h` help · `m` cycle mode · `l` toggle CSV log · `c` recalib
 
 ## First test on the real device (do this before tuning feel)
 
-The tools need Python with `pip install pyserial pandas matplotlib numpy`.
+The tools need Python with `pip install pyserial pandas matplotlib numpy`. Close the Serial Monitor before running `capture_log.py` (only one program can hold the port); find the port name with `pio device list`.
 
 1. **Find your forward axis.** Run `python tools/capture_log.py --port <PORT> --out logs/axes.csv --seconds 10` and push your hand forward a few times. Open the CSV: whichever of `ax_g`/`ay_g`/`az_g` goes positive first is the forward axis. Set `SENSOR_FORWARD_AXIS` in `src/config.h` (for example `{0, -1, 0}`).
 2. **Rest log** (20 s, hand held still): `python tools/analyze_log.py logs/rest.csv`.

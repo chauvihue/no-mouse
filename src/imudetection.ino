@@ -5,7 +5,7 @@
 Adafruit_MPU6050 imu;
 
 constexpr int SDA_PIN = 8;
-constexpr int SCL_PIN = 9;
+constexpr int SCL_PIN = 17;
 constexpr uint8_t IMU_ADDRESS = 0x68;
 
 constexpr float RAD_TO_DEGREES = 57.2957795f;
@@ -23,7 +23,7 @@ void setup() {
 
   if (!imu.begin(IMU_ADDRESS, &Wire)) {
     Serial.println("ERROR: MPU6050 initialization failed.");
-    Serial.println("Check power, ground, SDA=8, SCL=9, and AD0=GND.");
+    Serial.printf("Check power, ground, SDA=%d, SCL=%d, and AD0=GND.\n", SDA_PIN, SCL_PIN);
 
     while (true) {
       delay(1000);
