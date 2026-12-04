@@ -2,6 +2,8 @@
 
 The future of mice.
 
+Project site: see [website/](website/README.md) (deployed to GitHub Pages).
+
 A hand-strapped Bluetooth mouse built from an ESP32-S3 and an MPU-6050. The cursor follows physical hand movement using the **gyro + stroke-gated accelerometer** design:
 
 - **Left/right → gyro yaw rate.** With the elbow planted, a sideways slide swings the forearm. The gyro measures that rotation without drift.
@@ -30,9 +32,17 @@ no-mouse/                      ← open this folder in VS Code (PlatformIO)
 │   ├── buttons.h              debounced buttons
 │   ├── logger.h/.cpp          CSV logging for tuning
 │   └── imudetection.ino       stand-alone IMU readout (imu_test build only)
-└── tools/
-    ├── capture_log.py         record logs from the serial port (into logs/, git-ignored)
-    └── analyze_log.py         rest noise, per-movement summary, plots
+├── tools/
+│   ├── capture_log.py         record logs from the serial port (into logs/, git-ignored)
+│   └── analyze_log.py         rest noise, per-movement summary, plots
+│
+│   Shared with the rest of the team (from main):
+├── firmware/imu_testing/      IMU streamer firmware (USB serial + Bluetooth LE, 1 kHz), its own PlatformIO project
+├── simulation/                Wrist Mouse Lab browser app: live IMU, cursor, click tester, recorder
+├── algorithms/                the browser app's motion and click algorithms (TypeScript)
+├── data/                      recorded IMU sessions (CSV) with label sidecars
+├── website/                   project website (GitHub Pages)
+└── progress.md                progress and engineering log
 ```
 
 ## Hardware
