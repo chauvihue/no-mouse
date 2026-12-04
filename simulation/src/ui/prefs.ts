@@ -5,7 +5,7 @@
 import type { MotionModel, PipelineConfig } from '../../../algorithms/config.ts';
 
 const KEY = 'wml-prefs';
-const MODELS: MotionModel[] = ['stroke', 'integrate', 'segment', 'hybrid'];
+const MODELS: MotionModel[] = ['stroke', 'integrate', 'segment', 'hybrid', 'hybrid-tilt'];
 
 interface Prefs { motionModel?: MotionModel; hybForwardAxis?: [number, number, number] }
 

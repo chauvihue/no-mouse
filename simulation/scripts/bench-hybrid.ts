@@ -111,7 +111,7 @@ for (let i = 0; i < args.length; i++) {
   else files.push(existsSync(a) ? resolve(a) : resolve(DATA_DIR, a));
 }
 if (!files.length) files.push(...DEFAULT_FILES.map(f => resolve(DATA_DIR, f)));
-const cfg: PipelineConfig = { ...APP_PIPELINE_CONFIG, ...extra, motionModel: 'hybrid' };
+const cfg: PipelineConfig = { ...APP_PIPELINE_CONFIG, ...extra, motionModel: extra.motionModel ?? 'hybrid' };
 
 const all: Row[] = [];
 for (const f of files) all.push(...measure(f, cfg));

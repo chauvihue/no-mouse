@@ -312,28 +312,42 @@ export class HybridTracker {
     }
     // lab addition: a sideways jolt this hard (a quick slide stopping) is not a push, and part of it leaks into "forward"
     const impact = c.hybImpactG > 0 && Math.abs(aL) > c.hybImpactG * G;
-    this.stroke.update(0, aF, still, wMag, allowStart, impact, dt, c);
-    const vy = this.stroke.vOut[1];
+    const tiltMode = c.motionModel === 'hybrid-tilt';
+    let vy = 0;
+    if (tiltMode) {
+      if (this.stroke.state !== 'idle') this.stroke.reset(); // the accelerometer plays no part in y here
+    } else {
+      this.stroke.update(0, aF, still, wMag, allowStart, impact, dt, c);
+      vy = this.stroke.vOut[1];
+    }
     const speed = Math.abs(vy);
     let rx = 0, ry = 0;
-    if (speed > c.hybVDeadband) {
+    if (!tiltMode && speed > c.hybVDeadband) {
       const gain = clamp(c.hybAccGainMin + c.hybAccGainSlope * speed, c.hybAccGainMin, c.hybAccGainMax);
       ry = vy * gain;
     }
     rx += this.gyroToPxRate(-yawDps, c); // turning right → cursor right
     // to screen coordinates (y grows downward), then the 1-euro filter
     this.rate[0] = this.fx.filter(rx, dt, c.hybOneEuroMinCutoffHz, c.hybOneEuroBeta, c.hybOneEuroDCutoffHz);
-    this.rate[1] = this.fy.filter(-ry, dt, c.hybOneEuroMinCutoffHz, c.hybOneEuroBeta, c.hybOneEuroDCutoffHz);
+    // wrist tilt → y: fingertips down (pitchDownDps > 0) = cursor down (screen +y) when hybTiltUpIsUp
+    const tiltPx = tiltMode
+      ? this.rateToPx(this.pitchDownDps, c.hybTiltDeadbandDps, c.hybTiltGainMin, c.hybTiltGainMax, c.hybTiltGainSlope) * (c.hybTiltUpIsUp ? 1 : -1)
+      : 0;
+    this.rate[1] = this.fy.filter(tiltMode ? tiltPx : -ry, dt, c.hybOneEuroMinCutoffHz, c.hybOneEuroBeta, c.hybOneEuroDCutoffHz);
     this.vel[0] = -yawDps * DEG * c.hybForearmRadiusM; // arc length per second at the sensor
-    this.vel[1] = vy;
+    this.vel[1] = tiltMode ? -this.pitchDownDps * DEG * c.hybForearmRadiusM : vy;
   }
 
   /** Soft deadband + speed-dependent gain (px per degree), firmware gyroToPxRate. */
   private gyroToPxRate(dps: number, c: PipelineConfig): number {
+    return this.rateToPx(dps, c.hybGyroDeadbandDps, c.hybGyroGainMin, c.hybGyroGainMax, c.hybGyroGainSlope);
+  }
+
+  private rateToPx(dps: number, deadband: number, gMin: number, gMax: number, slope: number): number {
     const a = Math.abs(dps);
-    if (a <= c.hybGyroDeadbandDps) return 0;
-    const e = a - c.hybGyroDeadbandDps;
-    const gain = clamp(c.hybGyroGainMin + c.hybGyroGainSlope * e, c.hybGyroGainMin, c.hybGyroGainMax);
+    if (a <= deadband) return 0;
+    const e = a - deadband;
+    const gain = clamp(gMin + slope * e, gMin, gMax);
     return (dps < 0 ? -1 : 1) * e * gain;
   }
 }

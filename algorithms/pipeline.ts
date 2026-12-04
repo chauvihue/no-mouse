@@ -468,7 +468,7 @@ export class Pipeline {
     // Rest just confirmed while the normal test still sees sideways accel: the hand has been
     // at rest for the whole hold, so the motion integrated meanwhile came from the tilt error.
     // Undo it, like the click freeze does (the history ring covers ~0.5 s at 1 kHz).
-    const hybModel = c.motionModel === 'hybrid'; // 5d moves the cursor by itself: no roll-backs from here
+    const hybModel = c.motionModel === 'hybrid' || c.motionModel === 'hybrid-tilt'; // 5d moves the cursor by itself: no roll-backs from here
     if (atRest && this.restN === restNeed && !quietStill && !isFrozen && !hybModel) {
       const back = Math.min(restNeed, k - this.runStart);
       if (back >= 1) {

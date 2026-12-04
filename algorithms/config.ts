@@ -8,7 +8,7 @@ export type FusionMode = 'madgwick' | 'gyro-only' | 'static' | 'accel-complement
 export const isAccelOnly = (m: FusionMode): boolean => m === 'accel-complementary' || m === 'accel-kalman';
 /** How linear acceleration becomes cursor motion: one continuous integration, or stroke by stroke.
  *  'hybrid' is the No Mouse firmware's method (motion/hybrid.ts): gyro yaw for x, accel strokes for y. */
-export type MotionModel = 'integrate' | 'stroke' | 'segment' | 'hybrid';
+export type MotionModel = 'integrate' | 'stroke' | 'segment' | 'hybrid' | 'hybrid-tilt';
 export type SegLive = 'raw' | 'stroke';
 export type ClassifierKind = 'logistic' | 'centroid';
 export type ClickSource = 'model' | 'legacy';
@@ -170,6 +170,11 @@ export interface PipelineConfig {
   hybGyroGainMin: number;       // px per degree at slow rotation
   hybGyroGainMax: number;       // px per degree at fast rotation
   hybGyroGainSlope: number;     // extra px/deg per °/s
+  hybTiltDeadbandDps: number;   // tilt (fingertips up/down) rate below this moves nothing, °/s
+  hybTiltGainMin: number;       // px per ° at slow tilt (laptop-screen px)
+  hybTiltGainMax: number;       // px per ° at fast tilt
+  hybTiltGainSlope: number;     // gain rise per °/s above the deadband
+  hybTiltUpIsUp: boolean;       // true: fingertips up moves the cursor up; false: inverted
   hybOneEuroMinCutoffHz: number;// 1-euro filter on the cursor rate
   hybOneEuroBeta: number;
   hybOneEuroDCutoffHz: number;
@@ -330,6 +335,11 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   hybGyroGainMin: 20,
   hybGyroGainMax: 60,
   hybGyroGainSlope: 0.4,
+  hybTiltDeadbandDps: 3,
+  hybTiltGainMin: 20,
+  hybTiltGainMax: 60,
+  hybTiltGainSlope: 0.4,
+  hybTiltUpIsUp: true,
   hybOneEuroMinCutoffHz: 2.0,
   hybOneEuroBeta: 0.005,
   hybOneEuroDCutoffHz: 1.0,

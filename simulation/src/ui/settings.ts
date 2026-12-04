@@ -122,6 +122,27 @@ export function buildPipelineSliders(host: HTMLElement, P: () => PipelineConfig,
   add('hybGyroDeadbandDps', 'Hybrid: swing deadband', 0, 15, 0.5, f1('°/s'));
   add('hybGyroGainMin', 'Hybrid: swing gain (slow)', 5, 100, 1, f0('px/°'));
   add('hybGyroGainMax', 'Hybrid: swing gain (fast)', 5, 200, 1, f0('px/°'));
+  add('hybTiltDeadbandDps', 'Tilt: deadband', 0, 15, 0.5, f1('°/s'));
+  add('hybTiltGainMin', 'Tilt: gain (slow)', 5, 100, 1, f0('px/°'));
+  add('hybTiltGainMax', 'Tilt: gain (fast)', 5, 200, 1, f0('px/°'));
+  {
+    const row = document.createElement('div');
+    row.className = 'sl';
+    const lab = document.createElement('label');
+    lab.textContent = 'Tilt: fingertips up moves cursor';
+    addInfo(lab, 'p.hybTiltUpIsUp');
+    const sel = document.createElement('select');
+    sel.setAttribute('aria-label', lab.textContent);
+    for (const [v, text] of [['up', 'up'], ['down', 'down']]) { const o = document.createElement('option'); o.value = v; o.textContent = text; sel.appendChild(o); }
+    const refresh = () => { sel.value = P().hybTiltUpIsUp ? 'up' : 'down'; };
+    sel.addEventListener('change', () => {
+      P().hybTiltUpIsUp = sel.value === 'up';
+      onChange();
+    });
+    row.append(lab, sel, document.createElement('span'));
+    refresh();
+    host.appendChild(row); b.push({ el: row, refresh });
+  }
   add('hybAStartG', 'Hybrid: push starts at', 5, 150, 1, f0('mg'), undefined, 1000);
   add('hybYawStartGateDps', 'Hybrid: no push during swing >', 0, 200, 5, f0('°/s'));
   add('hybTiltStartGateDps', 'Hybrid: no push during tilt > (0 = off)', 0, 200, 5, f0('°/s'));
