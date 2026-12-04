@@ -156,6 +156,11 @@ export interface PipelineConfig {
   hybSettleMaxS: number;        // after a stroke, reverse strokes are blocked this long
   hybRotGateDps: number;        // skip integration while rotating faster than this
   hybYawStartGateDps: number;   // no forward stroke starts during a sideways swing faster than this
+  // Lab additions (not in the firmware): guards against gravity error running the cursor away
+  hybTiltStartGateDps: number;  // no stroke starts while the hand tilts (rotation other than yaw) faster than this (0 = off)
+  hybTimeoutNeedsStill: boolean; // after a stroke times out (hybTMaxS), no new stroke until the hand has been still
+  hybMovingGravityTauS: number; // while moving with no stroke and |a| ≈ 1 g, pull gravity toward the accel, s (0 = off)
+  hybSettleGravityMul: number;  // …during the settle after a stroke, that time constant is this many times longer (a return push starts there)
   hybVDeadband: number;         // stroke speed below this moves nothing, m/s
   hybAccGainMin: number;        // px per metre at slow speed (laptop-screen px)
   hybAccGainMax: number;        // px per metre at fast speed
@@ -289,7 +294,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   strokeRelFrac: 0.25,
   strokeLeakGain: 0.2,
 
-  hybForwardAxis: [1, 0, 0],
+  hybForwardAxis: [0, 1, 0],   // the lab's convention: sensor +y = forward, +x = right (see the other models)
   hybCentripetal: true,
   hybForearmRadiusM: 0.30,
   hybStillWindowMs: 64,
@@ -311,6 +316,10 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   hybSettleMaxS: 0.25,
   hybRotGateDps: 120,
   hybYawStartGateDps: 25,
+  hybTiltStartGateDps: 0,
+  hybTimeoutNeedsStill: true,
+  hybMovingGravityTauS: 0.5,
+  hybSettleGravityMul: 1,
   hybVDeadband: 0.03,
   hybAccGainMin: 8000,
   hybAccGainMax: 25000,

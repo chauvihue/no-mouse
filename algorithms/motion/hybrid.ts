@@ -66,12 +66,15 @@ class HybridStroke {
   private v = [0, 0]; private dir = [0, 0]; private lastDir = [0, 0];
   private aPrev = [0, 0]; private pendV = [0, 0];
   private startCount = 0; private t = 0; private settleT = 0;
+  /** The last stroke hit hybTMaxS: a real push is never that long, so it was gravity error. */
+  private lockedUntilStill = false;
 
   reset(): void {
     this.state = 'idle';
     this.v[0] = this.v[1] = this.vOut[0] = this.vOut[1] = 0;
     this.dir[0] = this.dir[1] = this.aPrev[0] = this.aPrev[1] = this.pendV[0] = this.pendV[1] = 0;
     this.startCount = 0; this.t = 0; this.settleT = 0;
+    this.lockedUntilStill = false;
   }
 
   private start(t0: number): void {
@@ -91,6 +94,9 @@ class HybridStroke {
     const ax = rawX * f, ay = rawY * f;
     const aStart = c.hybAStartG * G;
     const startN = Math.max(1, Math.round(c.hybStartMs * c.sampleRateHz / 1000));
+
+    if (still) this.lockedUntilStill = false;
+    if (this.lockedUntilStill) allowStart = false;
 
     switch (this.state) {
       case 'idle': {
@@ -121,6 +127,7 @@ class HybridStroke {
         this.vOut[0] = this.dir[0] * s; this.vOut[1] = this.dir[1] * s;
         const ended = (this.t > c.hybTMinS && s < c.hybVEnd) || still || this.t > c.hybTMaxS;
         if (ended) {
+          if (c.hybTimeoutNeedsStill && !still && this.t > c.hybTMaxS) this.lockedUntilStill = true;
           this.lastDir[0] = this.dir[0]; this.lastDir[1] = this.dir[1];
           this.v[0] = this.v[1] = this.vOut[0] = this.vOut[1] = 0;
           this.settleT = 0;
@@ -248,6 +255,13 @@ export class HybridTracker {
       const wr = this.t2; wr[0] = w[0] * DEG; wr[1] = w[1] * DEG; wr[2] = w[2] * DEG;
       const cg = cross(wr, gB, this.t1);
       gB[0] -= cg[0] * dt; gB[1] -= cg[1] * dt; gB[2] -= cg[2] * dt;
+      if (c.hybMovingGravityTauS > 0 && this.stroke.state !== 'stroke' && Math.abs(aMag - this.gMag) < c.hybStillAccDevG) {
+        // lab addition: no push in progress and |a| ≈ 1 g, so the accelerometer is (nearly) all gravity:
+        // pull the gyro-carried estimate toward it so tilt drift can't build up into fake strokes
+        const tau = c.hybMovingGravityTauS * (this.stroke.state === 'settle' ? c.hybSettleGravityMul : 1);
+        const k = clamp(dt / tau, 0, 1);
+        gB[0] += (ax - gB[0]) * k; gB[1] += (ay - gB[1]) * k; gB[2] += (az - gB[2]) * k;
+      }
       const n = norm(gB) || 1; // keep the magnitude fixed
       gB[0] *= this.gMag / n; gB[1] *= this.gMag / n; gB[2] *= this.gMag / n;
       const cf = cross(wr, this.fwd, this.t1);
@@ -282,7 +296,12 @@ export class HybridTracker {
 
     // ───── PointerMapper::update, Hybrid mode ─────
     // a sideways swing is the gyro's job: it may not start a forward stroke
-    const allowStart = !(Math.abs(yawDps) > c.hybYawStartGateDps);
+    let allowStart = !(Math.abs(yawDps) > c.hybYawStartGateDps);
+    if (c.hybTiltStartGateDps > 0) {
+      // rotation other than yaw (fingertips tipping, wrist rolling) tilts gravity into "forward"
+      const tilt = Math.sqrt(Math.max(wMag * wMag - yawDps * yawDps, 0));
+      if (tilt > c.hybTiltStartGateDps) allowStart = false;
+    }
     this.stroke.update(0, aF, still, wMag, allowStart, dt, c);
     const vy = this.stroke.vOut[1];
     const speed = Math.abs(vy);

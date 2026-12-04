@@ -200,6 +200,15 @@ Very slow strokes (1 cm over 0.5–0.8 s, peak acceleration ≈ 0.01–0.02 g) a
 
 It has its own stillness detector, filters and gains (sliders under **5d · No Mouse hybrid**), and it bypasses the fusion, stroke tracker and sliding detector, so choosing it changes nothing for the other models. `npm run bench:hybrid` replays the labelled panning takes through it and writes per-move measurements to `../logs/hybrid_*.csv`. Note that those takes are hand *slides*, not forearm swings, so the swing they show (2–5° per 10 cm) is smaller than the gesture the method is built for.
 
+Differences from the firmware, all in `hybrid.ts`/`config.ts`:
+
+- **Forward is sensor +y** (`hybForwardAxis`), the lab's convention, the same one the other models use (+x = right). The firmware default (+x) read sideways motion as forward pushes: real pushes barely moved the cursor and sideways moves jumped it up and down.
+- **Two runaway guards:**
+  - Gravity is re-learned while moving, whenever no stroke is running and |a| ≈ 1 g (`hybMovingGravityTauS`, gentler during settle by `hybSettleGravityMul`).
+  - After a stroke times out, no new stroke starts until the hand is still (`hybTimeoutNeedsStill`).
+  - Optional: no stroke starts while the hand tilts fast (`hybTiltStartGateDps`, off by default).
+  - On the recordings: wrist-rock steps 7,400 / 40,000 px → 260 / 770 px; forward/back slides keep 95–100 % of their travel (one back-and-forth phase keeps ~65 %).
+
 #### Rest-to-rest correction (optional)
 
 Motion model **Stroke + rest-to-rest correction (gyro mode)** (`motionModel: 'segment'`, `../algorithms/pipeline.ts`, `segment*` settings in `config.ts`). The cursor moves live from the stroke tracker (`segLive: 'stroke'`). When the hand is at rest again (quiet gyro and a steady accelerometer), the move's acceleration is re-integrated with velocity forced to zero at both ends, and the cursor is corrected to that end point. A tilt gate skips the correction if the wrist rotated more than 6° during the move (a tilt, not a slide). It is opt-in: the default stays *plain double integration* until chosen, and the app keeps the stroke tracker. Accel-only modes are not supported well.

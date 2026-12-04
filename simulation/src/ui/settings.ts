@@ -97,6 +97,9 @@ export function buildPipelineSliders(host: HTMLElement, P: () => PipelineConfig,
   add('hybGyroGainMax', 'Hybrid: swing gain (fast)', 5, 200, 1, f0('px/°'));
   add('hybAStartG', 'Hybrid: push starts at', 5, 150, 1, f0('mg'), undefined, 1000);
   add('hybYawStartGateDps', 'Hybrid: no push during swing >', 0, 200, 5, f0('°/s'));
+  add('hybTiltStartGateDps', 'Hybrid: no push during tilt > (0 = off)', 0, 200, 5, f0('°/s'));
+  add('hybMovingGravityTauS', 'Hybrid: re-learn gravity while moving (0 = off)', 0, 3, 0.05, f2('s'));
+  add('hybSettleGravityMul', 'Hybrid: …slower right after a push', 1, 10, 0.5, f1('×'));
   add('hybAccGainMin', 'Hybrid: push gain (slow)', 1000, 40000, 500, f0('px/m'));
   add('hybAccGainMax', 'Hybrid: push gain (fast)', 1000, 60000, 500, f0('px/m'));
   add('hybForearmRadiusM', 'Hybrid: elbow → sensor', 0.1, 0.5, 0.01, f0('cm'), undefined, 100);
