@@ -13,6 +13,7 @@ The real MPU-6050 now drives the cursor at 1,000 readings a second, using the ac
 | Default motion | Accel-only Kalman gravity filter + stroke tracker (push → brake → halt), deciding on a 12 Hz low-pass with thresholds relative to each stroke, learning the gravity leak at each stop, and a desk-vibration sliding detector so steady pans glide. |
 | Taps | Switched off (detection, click freeze, simulated tap jolts) until motion is right. Real sliding vibration alone sets the tap detector off. |
 | Testing | Simulator with a known true path + `npm run verify` (all checks pass). One real scripted recording (Nov 25), scored with npm run bench:real; the simulator's default sensor now copies its vibration, gyro drift and wobble. |
+| No Mouse hybrid | Optional motion model in the browser lab (the Ash branch, Dec 3–4): gyro swing → x, stroke-gated accelerometer → y. Left/right works (24/24 moves in the right direction on Dec 4). Up/down is being fixed: on the rotated mount forward = sensor −x (inferred), and a sideways-jolt gate cuts up/down wobble 6,962 → 932 px. The No Mouse firmware (`src/`) is not used yet. |
 | Waiting on | A second recording with a 5 s still start and \~1 s pauses, so the leak learner has stops to learn from. Bluetooth already arrives at ≈1000 Hz; still to check: readings lost over a longer run, and a run on a power bank with no cable. |
 
 ## Milestones so far
@@ -21,6 +22,13 @@ Nine milestones in about two weeks took the project from an empty sketch to a li
 
 | Date | Milestone | Result |
 | --- | --- | --- |
+| Dec 4 | Hybrid forward-axis selector | Dropdown "Hybrid: forward (to fingertips) is" (+x / −x / +y (team mount) / −y). The browser remembers the forward axis and the motion model; everything else still resets on reload. |
+| Dec 4 | Hybrid sideways-jolt gate + forward = −x | On the Dec 3–4 takes, up/down wobble on sideways moves 28,280 px (+x) → 6,962 px (−x) → 932 px (−x + gate). |
+| Dec 4 | imu\_testing builds again | Platform pinned to pioarduino 55.03.313 (Arduino core 3.3.13). |
+| Dec 3–4 | First hybrid recordings | Two guided panning v1 takes on a sensor mounted 90° from the team's. Left/right 24/24 in the right direction; up/down threw the cursor to the top edge for 48 of 105 s. |
+| Dec 3 | Hybrid forward axis + runaway guards | Forward = +y: forward/back y travel 179 / 366 → 14,163 / 6,019 px (Nov 25 session). Wrist-rock steps 7,400 / 40,000 → 260 / 770 px (Nov 27 takes). |
+| Dec 3 | No Mouse hybrid in the browser lab | Port of the firmware's method as a motion model, plus `npm run bench:hybrid`. Other models' outputs identical. |
+| Dec 3 | No Mouse firmware on the team's board | Runs on the team's ESP32-S3 wiring and USB port as a Bluetooth HID mouse. Not used for now. |
 | Dec 2 | Bluetooth stream | Readings reach the app over Bluetooth LE (Connect Bluetooth, Web Bluetooth) from the real board, so the data link no longer depends on the USB cable. The app measures ≈1000 Hz, the sensor's full rate. The board was still powered over USB; losses not yet checked. |
 | Nov 25 | Stroke tracker | New motion model: push sets direction, braking ends the stroke at exactly zero speed. Now the app's default. Taps switched off. |
 | ≈ Nov 21 | Clean live data | "Messy data while still" traced to the browser's 255-byte serial buffer overflowing. Fixed with a 64 KB buffer + a parser that drops glued lines. Confirmed clean. |
@@ -40,6 +48,8 @@ The firmware (`imu_testing/imu_testing.ino`) does one job: stream every MPU-6050
 | Board | ESP32-S3 DevKitC on its built-in USB port (default env `esp32s3`) or its CP2102N port (`esp32s3_uart`); the original ESP32 dev board with CH340 (`/dev/cu.wchusbserial310`) still builds with `-e esp32dev` | The S3 has Bluetooth LE only (no Classic Bluetooth), so a "Bluetooth serial port" is not an option. |
 | Sensor | MPU-6050 at I2C 0x68, SDA 8 / SCL 17 (`SDA_PIN` / `SCL_PIN`) | The SSD1306 OLED (0x3C) is still wired but not driven. |
 | Build | PlatformIO, `src_dir = .`; `pio` at `~/.platformio/penv/bin/pio` (Mac) or `~/.platformio/penv/Scripts/pio.exe` (Windows) | `pio` is not on PATH. Arduino-ESP32 core 3.3. |
+| Platform (Dec 4) | pioarduino 55.03.313 (Arduino core 3.3.13), pinned in `firmware/imu_testing/platformio.ini` | The sketch needs core 3.x. PlatformIO's official espressif32 platform only has core 2.x (no `requestConnParams`); pioarduino's "stable" link now gives core 4.0, which removed `BLEDevice.h`. |
+| First build on Windows | About 25 min (about 58,000 library files to unpack). Run it from PowerShell with VS Code closed | The platform's Python setup fails from Git Bash ("MSys/Mingw is not supported") and while PlatformIO Home is running (locked files). |
 | Firmware size | S3: 53% of flash, 9% of RAM. ESP32: 96% of flash, 13% of RAM | The ESP32's Bluetooth stack (Bluedroid) is large: little room is left on that board. |
 | Sample rate | 1 kHz (SMPLRT\_DIV 0, DLPF\_CFG 1 ≈ 188 Hz) | Fast enough for strokes and taps; matches the simulator. |
 | Ranges | ±8 g (4096 LSB/g), ±1000 °/s (32.8 LSB/°/s) | Headroom for flicks and taps; matches the simulator. |
@@ -51,6 +61,12 @@ The firmware (`imu_testing/imu_testing.ino`) does one job: stream every MPU-6050
 | BLE library | The core's own `BLE` library: NimBLE underneath on the S3, Bluedroid on the ESP32 | Nothing to install. NimBLE-Arduino was tried first and dropped (see What didn't work). |
 | BLE packet size | 20 readings need an MTU of 247, which the computer negotiates; with less, the board sends fewer readings per packet | The board prints `# Bluetooth: MTU …` on serial; the app flags "small packets". At MTU 23 (1 reading per packet) 1 kHz can't fit. |
 | Line format | `t,ax,ay,az,gx,gy,gz` (s, g, °/s) | Timestamps come from the sample counter, so gaps are visible. |
+
+**No Mouse firmware** (`src/`, PlatformIO env `no_mouse`, the Ash branch, Dec 3). A second firmware runs the "hybrid" motion method on the board and acts as a Bluetooth HID mouse.
+
+- Fixed for the team's board: serial on the S3's built-in USB (`ARDUINO_USB_CDC_ON_BOOT=1`), I2C SDA 8 / SCL 17, Bluetooth starts before the sensor check, flash settings matching the team's.
+- Clicks come from physical buttons on GPIO 18 / 16; there is no tap detection.
+- For now the team tests the method in the browser lab instead (see Tests and results), and this firmware is not used.
 
 ## Data collection techniques
 
@@ -215,12 +231,48 @@ Live, the cursor moved when the sensor was tilted but not when it was panned. Th
 
 Accel-only mode gets the 10 cm steady pan (9.8 cm) but not the 20 cm one (−3.4 cm). Tilt moving the cursor is the accelerometer-only limit: without the gyro a tilt is a sideways acceleration, and real wrist rolls on the desk vibrate too (the detector saw "sliding" 60% of the time during the rolls). Gyro mode tracks the tilt instead.
 
+### No Mouse hybrid (Dec 3–4)
+
+The Ash branch ported the No Mouse firmware's method into the lab (Motion model → "No Mouse hybrid (gyro swing → x, strokes → y)", sliders under "5d · No Mouse hybrid"). x is the gyro yaw rate about world-up (the forearm swinging about a planted elbow), with a deadband and speed-dependent gain. y is a stroke-gated accelerometer: integrated once, direction locked, then a settle phase. Gravity is learned at rest and carried by the gyro while moving. The team's click detector runs alongside it unchanged, and the hybrid honours the click freeze. The other models are untouched: verify, bench:real, bench:moves, bench:pan and analyze:clicks give identical output. `npm run bench:hybrid` replays labelled recordings through the hybrid and writes per-move rows (swing °, cursor x/y px, hand cm, right direction) to `logs/hybrid_*.csv`.
+
+Runaway guards (lab only, not in the firmware):
+
+- Gravity re-learned while moving when no stroke is running and \|a\| ≈ 1 g (`hybMovingGravityTauS` 0.5 s; `hybSettleGravityMul` 1).
+- After a stroke times out, no new stroke until the hand is still (`hybTimeoutNeedsStill`).
+- Optional tilt start gate (`hybTiltStartGateDps`, off).
+- Sideways-jolt gate (`hybImpactG` 0.3 g, on, Dec 4): a hard sideways jolt (a quick slide stopping hard) cancels any forward stroke, and none starts again until the hand is still.
+
+| Change | Recording | Result (cursor px) |
+| --- | --- | --- |
+| Forward axis +x (firmware default) → +y (the lab's convention: +y forward, +x right) | Nov 25 session | Forward/back phases' y travel 179 / 366 → 14,163 / 6,019 px; right/left phases drop to 0–1,400 px. With +x, forward pushes barely registered and sideways slides were read as pushes. |
+| Runaway guards (first three above) | Nov 27 panning takes | Wrist-rock steps 7,400 / 40,000 → 260 / 770 px of cursor movement. |
+| Sideways-jolt gate | Dec 3–4 takes, forward = −x | Up/down wobble on sideways moves 6,962 → 932 px; drift during still steps 1,939 → 600 px. |
+| Sideways-jolt gate | Nov 25 session | Quick sideways slides' unwanted y 1,410 → 0 px; quick forward/back y travel 13,929 → 12,350 px (−11%); slow forward/back unchanged (5,617 px). |
+
+**Dec 3–4 recordings** (`data/panning_take01_2026-12-03_23-50-25.csv`, `data/panning_take02_2026-12-04_00-05-52.csv`; guided panning v1, sideways slides only):
+
+- Take 01 was recorded with the stroke tracker by mistake. Take 02 used the hybrid; replaying it reproduces the live cursor exactly (correlation 1.00 on x and y).
+- Left/right: 24/24 moves in the right direction.
+- Up/down: every right slide threw the cursor down and every left slide threw it up; the cursor was pinned at the top edge for 48 of 105 s.
+- Cause: this sensor is mounted rotated 90° from the team's mount. Both are upside down on top of the wrist (z ≈ −1 g), but sideways slides shake sensor y (0.073 g), not x (0.032 g); in the team's takes it is x 0.095–0.107 g vs y 0.041–0.058 g.
+
+| Forward axis (Dec 3–4 takes) | Up/down wobble on sideways moves |
+| --- | --- |
+| +x | 28,280 px |
+| −x | 6,962 px |
+| Forearm-swing (centripetal) correction off | 7,736 px |
+
+The forearm-swing correction only helps with forward = −x, and −x is within about 5° of the best direction, so forward = −x for this mount. The 5d section now has a dropdown "Hybrid: forward (to fingertips) is" (+x / −x / +y (team mount) / −y). The browser remembers the forward axis and the motion model (localStorage, `simulation/src/ui/prefs.ts`); everything else still resets on reload. Recording headers include "(forward = sensor −x)" etc. when the hybrid is selected.
+
 ## What didn't work
 
 Most failures came from one of three things: shared I2C traffic, a buffer too small for 1 kHz, or a filter that can't tell tilt from motion. Newest first.
 
 | What went wrong | Root cause | Fix or lesson |
 | --- | --- | --- |
+| Hybrid, Dec 4: other ways to cut up/down wobble on sideways moves: a lower rotation gate (`hybRotGateDps` 30 / 60), a higher push threshold (`hybAStartG` 60 / 80 mg), a tilt start gate at 40 / 60 °/s | Tried on the Dec 3–4 takes with forward = −x | Dropped: the rotation gate made wobble worse (19,479 / 9,120 px); the push threshold was inconsistent or worse; the tilt gate did nothing. The sideways-jolt gate was kept instead. |
+| Hybrid, Dec 4: impact gate on all directions at 0.4 g | A quick real push reaches about 0.4–0.6 g itself, so a strength limit alone can't tell it from a hard stop | Dropped: it killed real quick forward pushes on the Nov 25 session (13,929 → 604 px). The gate now acts on sideways jolts only (`hybImpactG` 0.3 g). |
+| Hybrid, Dec 4: forward axis rotated ±5–40° away from −x | Tried on the Dec 3–4 takes | Worse than −x; forward = −x kept for this mount. |
 | NimBLE-Arduino 1.4.3 for the Bluetooth stream: compiled, but with dozens of "CONFIG\_BT\_NIMBLE\_… redefined" warnings | Arduino core 3.3 already runs NimBLE as the S3's Bluetooth stack, so the library put a second copy of it into the firmware; that could misbehave at runtime | Use the core's own `BLE` library: 0 warnings, no dependency, and it also builds for the original ESP32 (Bluedroid). Lesson: check which stack the core ships (`sdkconfig.h`) before adding a BLE library. |
 | Live: cursor moved on tilt, not on pan | "A hand doesn't glide" (120 ms) erased steady pans, and the end-of-pan braking read as a push back; 4b re-levelled the start of slow pushes away as tilt; accel-only can't tell tilt from push | Sliding detector lets pans glide; 4b waits 200 ms before re-levelling; the tilt-undo rule counts only pushing time. Tilt in accel-only mode remains. |
 | Ending strokes when the vibration stops (tried) | The real hand vibrates \~90% of the time in back-and-forth, so leaked speed lived on; rest read as sliding 10% of the time | Dropped: real accel-only nonstop drift 77 → 180 cm with it. |
@@ -259,6 +311,14 @@ The priority is perfecting motion on real data; taps wait until then.
 - [ ] Later: tell flicks from finger taps, then switch taps back on.
 - [ ] Later: port the pipeline to the ESP32 (it is written allocation-free for that).
 
+New from the No Mouse hybrid (Dec 3–4):
+
+- [ ] Confirm forward = −x with a recording that has real forward/back pushes on this mount; the sign is inferred so far.
+- [ ] Small real hand drift during pauses still moves y a little; it cannot be told from a small push.
+- [ ] A slow wrist rock can still move y a few hundred px.
+- [ ] Check the swing gain on the lab pad: one 10 cm slide reached 1,100–1,800 pad px unclamped, with 40–100° of measured turn per move, much more than a pure forearm swing.
+- [ ] Port the lab-only guards and the forward-axis fix to the firmware (none are there yet).
+
 New from the Bluetooth stream (Dec 1):
 
 - [x] First run on the board: flash, Connect Bluetooth in Chrome or Edge, readings arrive (Dec 2).
@@ -290,6 +350,8 @@ Every step gets a row here, newest first, with what changed and what the numbers
 
 | Date | Change | Why / result |
 | --- | --- | --- |
+| Dec 4 | The Ash branch: two guided panning v1 takes with the sensor on a rotated mount (take 01 by mistake with the stroke tracker). Hybrid: sideways-jolt gate (`hybImpactG` 0.3 g, on), forward-axis dropdown under 5d, forward axis and motion model remembered by the browser (`prefs.ts`), forward axis named in recording headers. imu\_testing pinned to pioarduino 55.03.313 (Arduino core 3.3.13). | Take 02 replays exactly (correlation 1.00). Left/right 24/24; up/down pinned at the top edge 48 of 105 s, because this mount is rotated 90°: forward = −x. Up/down wobble on sideways moves 28,280 (+x) → 6,962 (−x) → 932 px (−x + gate); still-step drift 1,939 → 600 px; Nov 25 quick sideways y 1,410 → 0 px, quick forward/back −11%. Lower rotation gate, higher push threshold, tilt gate, all-direction impact gate and rotated axes were worse. The core 3.3.13 pin fixes the build: core 2.x lacks `requestConnParams`, core 4.0 removed `BLEDevice.h`. |
+| Dec 3 | The Ash branch: No Mouse firmware (`src/`, env `no_mouse`) fixed for the team's board. Hybrid method ported to the lab as a motion model (5d sliders) with `npm run bench:hybrid`. Forward axis +x → +y; runaway guards (gravity re-learned while moving, timeout needs still, optional tilt start gate). | Firmware runs as a Bluetooth HID mouse but is not used for now. Other models' outputs identical (verify, bench:real, bench:moves, bench:pan, analyze:clicks). Nov 25 forward/back y 179 / 366 → 14,163 / 6,019 px; Nov 27 wrist-rock steps 7,400 / 40,000 → 260 / 770 px. |
 | Dec 2 | Bluetooth stream tried on the board. Firmware additions: idle links are dropped (keepalive characteristic, written by the app every second; subscription check 5 s after connecting); I2C moved to SDA 8 / SCL 17; default target is now the S3's built-in USB port (`esp32s3_uart` for the CP2102N port), where serial no longer waits when nobody reads the port, which had starved Bluetooth. | It runs: Connect Bluetooth finds "no-mouse IMU" and readings reach the app at ≈1000 Hz, so Windows keeps up with the full rate. The board was still powered over USB. Not yet measured: readings lost, packet size (MTU), delay, running on a power bank. |
 | Dec 1 | Bluetooth LE stream. Firmware: every reading also goes out over BLE as "no-mouse IMU" (packets of up to 20 raw FIFO readings behind a 4-byte index, about 12 KB/s; `#` notes on a status characteristic; asks for a 7.5–15 ms interval), using the core's own BLE library. USB serial unchanged. App: Connect USB (was Connect ESP32) and Connect Bluetooth (Web Bluetooth, new src/ui/ble.ts); both links share one interface, and the status line shows lost readings and small packets. Docs: firmware README (UUIDs, packet layout), Simulation README, info text; I2C pins corrected to SDA 4 / SCL 5. | The USB cable tied the wrist to the computer. Chose BLE over WiFi: no network setup (eduroam blocks device-to-device), the laptop keeps its internet, lower power for a battery. Text lines (about 48 KB/s) are too much for BLE, so binary packets. NimBLE-Arduino 1.4.3 tried first and dropped: a second copy of the core's own NimBLE stack. Both boards build with 0 warnings (S3 53% flash; ESP32 96%); typecheck, verify 19/19 (2 new packet checks) and build pass. Not yet tried with the board. |
 | Nov 29 | The mouse now clicks with the model chosen in the Click tester (new pipeline option clickSource: model \| legacy; app default model with clicks and the click freeze on). An accepted click rolls the cursor back to 20 ms before the tap peak and holds it 80 ms, so the 150 ms decision delay doesn't nudge the cursor. The simulator's fake taps still use the legacy trigger. | Panning takes with clicks on (default model): 3 false clicks in 3.5 min (0.85/min), settled displacement change 0.0% / -0.2%, cursor frozen 0.24 s of 105 s. Full-pipeline clicks match the Click tester exactly for all three models (clicks2 Nov 27: 39/40, side 92.3%; Nov 28: 40/40, side 95.0%). bench:pan with clicks off identical to before. Checks: verify, replay (new check 10), tsc, build pass. Not tried with the board; mouse sensitivity fixed at 1x. |
