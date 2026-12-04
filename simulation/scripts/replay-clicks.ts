@@ -16,9 +16,11 @@
 //   2  detection and side accuracy on the click takes match the offline evaluation (train-clicks)
 //   3  0.2 % of the lines lost in transit (the parser drops the readings around the gap) barely changes it
 //   4  a hand that is moving while the noise level is learned (2.5 s of sliding, then the take) still works
+//      (3 and 4 compare the finger with the same takes run cleanly, not with a fixed accuracy: without Teach, the
+//      finger on the Nov 27 takes depends on the model's fallback typical tap, which is set by every setup it was trained on)
 //   5  sensitivity only moves thresholds: events at 0.5x / 2x keep the same side as at 1x
 //   6  teaching (5 + 5 taps, a still and a moving hand) gives a valid profile (typical tap `ref` included)
-//      that does not hurt a take
+//      that does not hurt a take; a model with a wrist-roll weight also gets a wrist-roll term that round-trips
 //   7  a profile stored before `ref` existed still loads (gate shift and amplitude floor kept, no centres) and
 //      works; the model's tap-gate features, tilt included, are all computed and finite on every candidate
 //   8  (original only) the "original" model gives exactly the events the Nov 27 code gave on the click takes
@@ -26,7 +28,8 @@
 //   8b (first only) the "first" model gives exactly the events the first detector (commit 3bd774f) gave on the click takes
 //   10 the whole mouse pipeline (clickSource 'model', as the app runs it) gives the same clicks as the detector alone
 //      (those after its own calibration), with the right sides, and the cursor does not move because of a click
-//   9  a profile taught on a relative model does not load for an absolute one, and the other way round
+//   9  a profile taught on a relative model does not load for an absolute one, and the other way round; a malformed
+//      wrist-roll term refuses the profile
 
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -195,23 +198,25 @@ for (const info of CLICK_MODELS) {
 
   // 3: lost lines
   {
-    let det = 0, ok = 0, n = 0, lost = 0, clean = 0;
+    let det = 0, ok = 0, n = 0, lost = 0, clean = 0, cleanOk = 0;
     for (const rec of clicks) {
-      clean += score(replayLive(M, rec.lines).events, windowsOf(rec)).det;
+      const c = score(replayLive(M, rec.lines).events, windowsOf(rec));
+      clean += c.det; cleanOk += c.ok;
       const live = replayLive(M, rec.lines, { drop: 0.002 });
       lost += live.parser.badLines;
       const s = score(live.events, windowsOf(rec));
       det += s.det; ok += s.ok; n += s.n;
     }
-    check(`${tag} 3 lost lines (0.2 %)`, det >= clean - 3 && ok >= 0.9 * det, `${det}/${n} detected (${clean} without loss), ${ok} right side, ${lost} lines the parser dropped`);
+    check(`${tag} 3 lost lines (0.2 %)`, det >= clean - 3 && ok >= cleanOk - 3, `${det}/${n} detected (${clean} without loss), ${ok} right side (${cleanOk} without loss), ${lost} lines the parser dropped`);
   }
 
   // 4: moving hand while the noise level is learned
   {
     const slide = pan[0];
     const mv = slide.step.map((s, i) => (s === 'move' && slide.sec[i] === 'slow' ? i : -1)).filter((i) => i >= 0).slice(0, 2500);
-    let det = 0, ok = 0, n = 0, thrMax = 0;
+    let det = 0, ok = 0, n = 0, thrMax = 0, cleanOk = 0;
     for (const rec of clicks) {
+      cleanOk += score(direct(M, rec.samples), windowsOf(rec)).ok;
       const shift = slide.samples[mv[mv.length - 1]].t + 0.001 - rec.samples[0].t;
       const lines = [...mv.map((i) => slide.lines[i])];
       const shifted = rec.samples.map((s, i) => ({ ...s, t: s.t + shift, line: i }));
@@ -223,7 +228,7 @@ for (const info of CLICK_MODELS) {
     }
     // the first detector learns its noise floor once, in the first 2.5 s, so a moving start hurts it more: looser bar
     const bar = first ? 0.85 : 0.9;
-    check(`${tag} 4 moving hand at start`, det >= bar * n && ok >= 0.9 * det && thrMax < 0.15, `${det}/${n} detected, ${ok} right side, final threshold ${thrMax.toFixed(3)} g`);
+    check(`${tag} 4 moving hand at start`, det >= bar * n && ok >= cleanOk - 3 && thrMax < 0.15, `${det}/${n} detected, ${ok} right side (${cleanOk} with a still start), final threshold ${thrMax.toFixed(3)} g`);
   }
 
   // 5: sensitivity only moves thresholds
@@ -262,6 +267,10 @@ for (const info of CLICK_MODELS) {
       `ref ${profile.ref?.map((v) => v.toFixed(2)).join(', ')} (model fallback ${SM.side.ref?.map((v) => v.toFixed(2)).join(', ')})`);
     check(`${tag} 6 teach`, parsed !== null && taught.det >= base.det - 1 && taught.ok >= base.ok - 1,
       `profile ${parsed ? 'round-trips' : 'REJECTED'}; shift ${summary.gateShift.toFixed(2)}, amp floor ${summary.ampMinG.toFixed(3)} g, mean peaks L ${summary.peakL?.toFixed(2)} R ${summary.peakR?.toFixed(2)} g; take 2: default ${base.det}/${base.n} det, ${base.ok} side; taught ${taught.det}/${taught.n} det, ${taught.ok} side; panning events ${panBase} -> ${panTaught}`);
+    if (SM.side.kickWeight) {
+      check(`${tag} 6 teach wrist roll`, summary.kick === true && parsed?.kick?.w.length === 3 && parsed.kick.w.every(Number.isFinite) && Number.isFinite(parsed.kick.b),
+        `wrist-roll term ${parsed?.kick ? `w ${parsed.kick.w.map((v) => v.toFixed(2)).join(', ')}, b ${parsed.kick.b.toFixed(2)}` : 'MISSING'} (weight ${SM.side.kickWeight})`);
+    }
   }
 
   // 7: old profile without ref; tilt features on every candidate
@@ -337,6 +346,11 @@ for (const info of CLICK_MODELS) {
     const rel = { muL: [-1, 0.2], muR: [-2, 0.2], ref: [-1.5, 0.2], gateShift: 0, ampMinG: 0.05 };
     const p = parseProfile(JSON.parse(JSON.stringify(rel)), SM);
     check(`${tag} 9 profile kind`, SM.side.ref ? p?.ref?.length === 2 : p === null, `a profile with a typical tap ${p ? 'loads' : 'is refused'} (${SM.side.ref ? 'relative' : 'absolute'} model)`);
+    if (SM.side.ref) {
+      const badKick = parseProfile({ ...rel, kick: { w: [1, 2], b: 0 } }, SM), goodKick = parseProfile({ ...rel, kick: { w: [1, 2, 3], b: 0.5 } }, SM);
+      check(`${tag} 9 wrist-roll term`, badKick === null && goodKick !== null && (SM.side.kickWeight ? goodKick.kick?.b === 0.5 : goodKick.kick === undefined),
+        `malformed term ${badKick === null ? 'refused' : 'ACCEPTED'}; a valid one is ${goodKick?.kick ? 'kept' : 'dropped'} (${SM.side.kickWeight ? 'model uses wrist roll' : 'model does not use it'})`);
+    }
   }
   }
 
