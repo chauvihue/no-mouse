@@ -80,7 +80,7 @@ void StrokeDetector::update(Vec2 aRaw, bool still, float omegaDps, bool allowSta
 
       bool ended = (t_ > cfg::T_MIN_S && s < cfg::V_END) || still || t_ > cfg::T_MAX_S;
       if (ended) {
-        if (!still && t_ > cfg::T_MAX_S) lockedUntilStill_ = true;
+        if (cfg::TIMEOUT_NEEDS_STILL && !still && t_ > cfg::T_MAX_S) lockedUntilStill_ = true;
         lastDir_ = dir_;
         v_ = vOut_ = Vec2();
         settleT_ = 0;

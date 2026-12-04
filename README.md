@@ -1,6 +1,6 @@
 # No Mouse ESP32 firmware
 
-The ESP32-S3 pairs with a host as **No Mouse Integration**, a Bluetooth LE HID mouse. The firmware runs Ash's No Mouse hybrid panning tracker and Hue's Across-tap tilt + wrist roll model on the same MPU-6050 stream. Forearm yaw drives horizontal movement, forward/back strokes drive vertical movement, and index/pinky taps generate left/right clicks. The HID report contains relative X/Y and two buttons.
+The ESP32-S3 pairs with a host as **No Mouse Integration**, a Bluetooth LE HID mouse. The firmware runs Ash's **No Mouse tilt** panning and Hue's **Across-tap tilt + wrist roll** click model on the same MPU-6050 stream. Forearm yaw drives horizontal movement, wrist tilt drives vertical movement, and index/pinky taps generate left/right clicks. The HID report contains relative X/Y and two buttons.
 
 ## Build and pair
 
@@ -14,7 +14,15 @@ pio device monitor
 
 For the connector labeled UART, use `pio run -e esp32s3_uart -t upload` and `pio device monitor -e esp32s3_uart`. The monitor runs at 115200 baud.
 
-Hold the hand still during startup calibration. Pair **No Mouse Integration** from the host's Bluetooth settings. The USB cable can be replaced by an external power source after flashing. The team mount has sensor +Y pointing toward the fingertips. For the rotated December 4 mount, set `SENSOR_FORWARD_AXIS` to `(-1, 0, 0)` in `src/config.h` and reflash.
+Hold the hand still for the one-second startup calibration. Pair **No Mouse Integration** from the host's Bluetooth settings. The USB cable can be replaced by an external power source after flashing.
+
+## Motion settings
+
+The cursor mapping and gains follow Ash's lab at commit `4f6084c`. Mount the sensor with **−X pointing toward the fingertips**. Fingertips up moves the cursor up. Swing and tilt each use a 3 °/s deadband, a 20–60 px/° gain with a slope of 0.4, and a 0.5× output scale. The 1€ filter uses a 2 Hz minimum cutoff, 0.005 beta, and a 1 Hz derivative cutoff.
+
+Madgwick is the default orientation filter. It supplies the gravity direction used to project swing and wrist tilt, with β = 0.02 while still and β = 0 during motion. Ash's lab computes its cursor with a separate gravity tracker. Set `FUSION_MODE` to `FusionMode::AshGravity` to use that tracker in firmware.
+
+The settings are in `src/config.h`. For the team +Y mount, set `SENSOR_FORWARD_AXIS` to `(0, 1, 0)`. To use Ash's earlier push-based vertical mode, set `MOTION_MODEL` to `MotionModel::Hybrid`. Rebuild and flash after changing either setting.
 
 ## Teach the wrist roll
 

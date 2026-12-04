@@ -30,6 +30,7 @@ bool MotionFrontend::calFinish() {
   gMag_ = norm(gBody_);
   if (gMag_ < 0.5f || gMag_ > 1.5f) return false;  // sensor not reading ~1 g
 
+  if (cfg::FUSION_MODE == cfg::FusionMode::Madgwick) orientation_.reset(gBody_);
   fwd_ = Vec3(1, 0, 0);
   rebuildHeading();
   winIdx_ = winFill_ = 0;
@@ -53,7 +54,7 @@ void MotionFrontend::rebuildHeading() {
   left_ = cross(up_, fwd_);
 }
 
-void MotionFrontend::update(const ImuSample& s, float dt, bool inStroke) {
+void MotionFrontend::update(const ImuSample& s, float dt, bool inStroke, bool settling) {
   // ---- stillness detection ----
   Vec3 w = s.gyro_dps - gyroBias_;
   float wMag = norm(w);
@@ -80,25 +81,35 @@ void MotionFrontend::update(const ImuSample& s, float dt, bool inStroke) {
   stillCount_ = candidate ? (stillCount_ < cfg::STILL_HOLD ? stillCount_ + 1 : stillCount_) : 0;
   bool still = stillCount_ >= cfg::STILL_HOLD;
 
+  const Vec3 wr = w * DEG2RAD;
+  const bool madgwick = cfg::FUSION_MODE == cfg::FusionMode::Madgwick;
   if (still) {
-    // ---- at rest: learn gravity (+accel bias) and gyro bias, re-capture forward ----
-    float ag = clampf(dt / cfg::GRAVITY_REST_TAU_S, 0.0f, 1.0f);
-    float ab = clampf(dt / cfg::GYRO_BIAS_TAU_S, 0.0f, 1.0f);
+    // At rest, learn the gyro bias and the magnitude of gravity.
+    const float ag = clampf(dt / cfg::GRAVITY_REST_TAU_S, 0.0f, 1.0f);
+    const float ab = clampf(dt / cfg::GYRO_BIAS_TAU_S, 0.0f, 1.0f);
     gBody_ = gBody_ + (s.accel_g - gBody_) * ag;
     gMag_ = norm(gBody_);
     gyroBias_ = gyroBias_ + (s.gyro_dps - gyroBias_) * ab;
-    rebuildHeading();
-  } else {
-    // ---- moving: carry world-fixed vectors with the gyro only ----
-    // A world-fixed vector v seen from a body rotating at omega obeys dv/dt = -omega x v.
-    Vec3 wr = w * DEG2RAD;
+  } else if (!madgwick) {
+    // The lab's own gravity estimate carries world-fixed vectors by −ω × v.
     gBody_ = gBody_ - cross(wr, gBody_) * dt;
-    // When outside a stroke and the accel magnitude is near gravity, limit tilt drift.
-    if (!inStroke && fabsf(aMag - gMag_) < cfg::STILL_ACC_DEV_G) {
-      const float k = clampf(dt / cfg::GRAVITY_MOVING_TAU_S, 0.0f, 1.0f);
+    if (cfg::GRAVITY_MOVING_TAU_S > 0 && !inStroke && fabsf(aMag - gMag_) < cfg::STILL_ACC_DEV_G) {
+      const float tau = cfg::GRAVITY_MOVING_TAU_S * (settling ? cfg::SETTLE_GRAVITY_MULTIPLIER : 1);
+      const float k = clampf(dt / tau, 0.0f, 1.0f);
       gBody_ = gBody_ + (s.accel_g - gBody_) * k;
     }
-    gBody_ = normalized(gBody_) * gMag_;  // keep magnitude fixed
+    gBody_ = normalized(gBody_) * gMag_;
+  }
+
+  if (madgwick) {
+    const float beta = still ? cfg::MADGWICK_BETA_STILL : cfg::MADGWICK_BETA_MOVING;
+    orientation_.update(wr, s.accel_g, beta, dt);
+    gBody_ = orientation_.up() * gMag_;
+  }
+
+  if (still) {
+    rebuildHeading();
+  } else {
     fwd_ = fwd_ - cross(wr, fwd_) * dt;
     up_ = normalized(gBody_);
     fwd_ = normalized(fwd_ - up_ * dot(fwd_, up_), fwd_);

@@ -2,14 +2,15 @@
 // acceleration and tilt-compensated rotation rates.
 //
 //   * Gyro bias and gravity (+ accel bias) are learned while the hand is still.
-//   * While moving, gravity and the "forward" reference are carried by the gyro
-//     only (no accelerometer correction), so a push is not mistaken for tilt.
+//   * Gravity comes from the selected fusion mode. Madgwick uses accel correction
+//     while still and carries orientation with the gyro during motion.
 //   * "Forward" is re-captured at every rest from the sensor's forward axis,
 //     so it follows where the hand points (no magnetometer needed).
 #pragma once
 #include "mpu6050.h"
 #include "vec3.h"
 #include "config.h"
+#include "madgwick.h"
 
 struct MotionState {
   bool still = true;
@@ -30,7 +31,7 @@ class MotionFrontend {
   void calAdd(const ImuSample& s);
   bool calFinish();
 
-  void update(const ImuSample& s, float dt, bool inStroke);
+  void update(const ImuSample& s, float dt, bool inStroke, bool settling);
   const MotionState& state() const { return st_; }
 
  private:
@@ -41,6 +42,7 @@ class MotionFrontend {
   Vec3 calGyrMin_, calGyrMax_;
   int calN_ = 0;
 
+  Madgwick orientation_;
   Vec3 gyroBias_;
   Vec3 gBody_ = Vec3(0, 0, 1);
   float gMag_ = 1.0f;
