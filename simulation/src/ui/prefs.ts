@@ -13,9 +13,14 @@ function read(): Prefs {
   try { return JSON.parse(localStorage.getItem(KEY) ?? '{}') as Prefs; } catch { return {}; }
 }
 
-/** Applies the remembered choices to the live config (invalid or missing entries are ignored). */
+/** The lab's starting choices when this browser has none saved: the No Mouse tilt model, and forward =
+ *  sensor −x for the sensor mounted rotated 90° from the team's (Ash branch). The algorithm defaults
+ *  in config.ts stay as they are, so the headless checks and benchmarks are unaffected. */
+const LAB_DEFAULTS: Prefs = { motionModel: 'hybrid-tilt', hybForwardAxis: [-1, 0, 0] };
+
+/** Applies the remembered choices to the live config (falling back to LAB_DEFAULTS; invalid entries are ignored). */
 export function applyPrefs(c: PipelineConfig): void {
-  const p = read();
+  const p = { ...LAB_DEFAULTS, ...read() };
   if (p.motionModel && MODELS.includes(p.motionModel)) c.motionModel = p.motionModel;
   const a = p.hybForwardAxis;
   if (Array.isArray(a) && a.length === 3 && a.every(v => v === 0 || v === 1 || v === -1) && a.some(v => v !== 0)) {
