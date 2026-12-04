@@ -31,6 +31,7 @@ import { ClickTester } from './clicktest.ts';
 import { theme, invalidateTheme, fingerColor, withAlpha } from './theme.ts';
 import { buildPipelineSliders, buildSimSliders, buildTapSliders } from './settings.ts';
 import type { Bound } from './settings.ts';
+import { applyPrefs, savePref } from './prefs.ts';
 import { abChart, ablationChart, confusionHTML, scatterSVG, strokePathSVG, driftSVG, installTooltip, fmtNum } from './charts.ts';
 import type { AblationRow } from './charts.ts';
 import { ACCEL_FACES, accelFaceFromMean, accelCalFromFaces } from '../../../algorithms/calibration/accel-six-face.ts';
@@ -48,6 +49,7 @@ const session = new Session(cloneSimConfig(DEFAULT_SIM_CONFIG), { ...APP_PIPELIN
 const S = (): SimConfig => session.sim.cfg;
 const STROKE_PHASE_TEXT: Record<StrokePhase, string> = { idle: 'at rest', speedup: 'stroke: speeding up', slowdown: 'stroke: slowing down', settle: 'stroke over' };
 const P = (): PipelineConfig => session.pipe.cfg;
+applyPrefs(P()); // remembered motion model and hybrid forward axis (prefs.ts)
 const hand = new HandModel(S().handOmega);
 const plotBuf = new PlotBuffer(6, 1000);
 const plotView = new PlotView($<HTMLCanvasElement>('plots'));
@@ -325,7 +327,7 @@ let guidedRun: { script: GuideScript; take: number; started: Date } | null = nul
 
 function toggleRecording(guided: GuideScript | null = null): void {
   if (!sessionRec.recording) {
-    const mode = `${$<HTMLSelectElement>('fusionMode').selectedOptions[0]?.textContent ?? P().fusionMode}, ${$<HTMLSelectElement>('motionModel').selectedOptions[0]?.textContent ?? P().motionModel}`;
+    const mode = `${$<HTMLSelectElement>('fusionMode').selectedOptions[0]?.textContent ?? P().fusionMode}, ${$<HTMLSelectElement>('motionModel').selectedOptions[0]?.textContent ?? P().motionModel}${P().motionModel === 'hybrid' ? ` (forward = sensor ${P().hybForwardAxis.map((v, i) => v ? (v > 0 ? '+' : '-') + 'xyz'[i] : '').join('')})` : ''}`;
     const cal = `accel cal: bias [${P().accelBias.map(v => (v * 1000).toFixed(1)).join(', ')}] mg, scale [${P().accelScale.map(v => (v * 100).toFixed(2)).join(', ')}] %`;
     const meta = `${new Date().toISOString()} · input: ${source === 'live' ? 'live IMU' : source === 'replay' ? 'replayed file' : 'simulation'} · cursor mode: ${mode} · ${P().sampleRateHz} Hz · ${cal}`;
     const info = {
@@ -458,7 +460,7 @@ for (const st of PIPELINE_STEPS) {
   selM.innerHTML = '<option value="stroke">Stroke tracker (push → brake → halt)</option><option value="integrate">Plain double integration</option><option value="segment">Stroke + rest-to-rest correction (gyro mode)</option><option value="hybrid">No Mouse hybrid (gyro swing → x, strokes → y)</option>';
   selM.id = 'motionModel';
   selM.value = P().motionModel;
-  selM.addEventListener('change', () => { P().motionModel = selM.value as MotionModel; session.pipe.stroke.reset(); });
+  selM.addEventListener('change', () => { P().motionModel = selM.value as MotionModel; savePref('motionModel', P().motionModel); session.pipe.stroke.reset(); });
   labM.append(document.createTextNode('Motion model'), selM);
   addInfo(labM, 'motionModel');
   const lab2 = document.createElement('label');

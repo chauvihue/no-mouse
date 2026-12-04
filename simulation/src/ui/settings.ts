@@ -2,6 +2,7 @@
 
 import type { PipelineConfig } from '../../../algorithms/config.ts';
 import { addInfo } from './info.ts';
+import { savePref } from './prefs.ts';
 import type { SimConfig, TapSignature } from '../sim/imu.ts';
 
 export interface SliderSpec {
@@ -92,6 +93,32 @@ export function buildPipelineSliders(host: HTMLElement, P: () => PipelineConfig,
   add('gainV0', 'Gain v0', 0.5, 30, 0.5, f1('cm/s'), undefined, 100);
   add('gainLinear', 'Linear gain (curve off)', 500, 10000, 100, f0('px/m'));
   host.appendChild(heading('5d · No Mouse hybrid (motion model)'));
+  {
+    // which sensor axis points to the fingertips: depends on how the sensor sits on the hand (remembered)
+    const AXES: [string, string, [number, number, number]][] = [
+      ['+x', 'sensor +x', [1, 0, 0]], ['-x', 'sensor −x', [-1, 0, 0]],
+      ['+y', 'sensor +y (team mount)', [0, 1, 0]], ['-y', 'sensor −y', [0, -1, 0]],
+    ];
+    const row = document.createElement('div');
+    row.className = 'sl';
+    const lab = document.createElement('label');
+    lab.textContent = 'Hybrid: forward (to fingertips) is';
+    addInfo(lab, 'p.hybForwardAxis');
+    const sel = document.createElement('select');
+    sel.setAttribute('aria-label', lab.textContent);
+    for (const [v, text] of AXES) { const o = document.createElement('option'); o.value = v; o.textContent = text; sel.appendChild(o); }
+    const keyOf = (a: [number, number, number]) => AXES.find(([, , q]) => q.every((x, i) => x === a[i]))?.[0] ?? '+y';
+    const refresh = () => { sel.value = keyOf(P().hybForwardAxis); };
+    sel.addEventListener('change', () => {
+      const a = AXES.find(([v]) => v === sel.value)![2];
+      P().hybForwardAxis = [a[0], a[1], a[2]];
+      savePref('hybForwardAxis', P().hybForwardAxis);
+      onChange();
+    });
+    row.append(lab, sel, document.createElement('span'));
+    refresh();
+    host.appendChild(row); b.push({ el: row, refresh });
+  }
   add('hybGyroDeadbandDps', 'Hybrid: swing deadband', 0, 15, 0.5, f1('°/s'));
   add('hybGyroGainMin', 'Hybrid: swing gain (slow)', 5, 100, 1, f0('px/°'));
   add('hybGyroGainMax', 'Hybrid: swing gain (fast)', 5, 200, 1, f0('px/°'));
@@ -100,6 +127,7 @@ export function buildPipelineSliders(host: HTMLElement, P: () => PipelineConfig,
   add('hybTiltStartGateDps', 'Hybrid: no push during tilt > (0 = off)', 0, 200, 5, f0('°/s'));
   add('hybMovingGravityTauS', 'Hybrid: re-learn gravity while moving (0 = off)', 0, 3, 0.05, f2('s'));
   add('hybSettleGravityMul', 'Hybrid: …slower right after a push', 1, 10, 0.5, f1('×'));
+  add('hybImpactG', 'Hybrid: sideways jolt cancels push (0 = off)', 0, 2, 0.05, f2('g'));
   add('hybAccGainMin', 'Hybrid: push gain (slow)', 1000, 40000, 500, f0('px/m'));
   add('hybAccGainMax', 'Hybrid: push gain (fast)', 1000, 60000, 500, f0('px/m'));
   add('hybForearmRadiusM', 'Hybrid: elbow → sensor', 0.1, 0.5, 0.01, f0('cm'), undefined, 100);

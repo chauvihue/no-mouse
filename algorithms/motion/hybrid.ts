@@ -86,7 +86,7 @@ class HybridStroke {
     this.state = 'stroke';
   }
 
-  update(rawX: number, rawY: number, still: boolean, omegaDps: number, allowStart: boolean, dt: number, c: PipelineConfig): void {
+  update(rawX: number, rawY: number, still: boolean, omegaDps: number, allowStart: boolean, impact: boolean, dt: number, c: PipelineConfig): void {
     // soft deadband: shrink the vector by hybADeadbandG, zero if smaller
     const db = c.hybADeadbandG * G;
     const m = Math.hypot(rawX, rawY);
@@ -96,6 +96,14 @@ class HybridStroke {
     const startN = Math.max(1, Math.round(c.hybStartMs * c.sampleRateHz / 1000));
 
     if (still) this.lockedUntilStill = false;
+    if (impact) {
+      // lab addition: a hard sideways jolt (a quick slide stopping) is not a push: drop the stroke
+      // and ignore the ringing that follows until the hand is still
+      if (this.state === 'stroke') { this.v[0] = this.v[1] = 0; this.settleT = 0; this.state = 'settle'; }
+      this.vOut[0] = this.vOut[1] = 0;
+      this.startCount = 0; this.pendV[0] = this.pendV[1] = 0;
+      this.lockedUntilStill = true;
+    }
     if (this.lockedUntilStill) allowStart = false;
 
     switch (this.state) {
@@ -302,7 +310,9 @@ export class HybridTracker {
       const tilt = Math.sqrt(Math.max(wMag * wMag - yawDps * yawDps, 0));
       if (tilt > c.hybTiltStartGateDps) allowStart = false;
     }
-    this.stroke.update(0, aF, still, wMag, allowStart, dt, c);
+    // lab addition: a sideways jolt this hard (a quick slide stopping) is not a push, and part of it leaks into "forward"
+    const impact = c.hybImpactG > 0 && Math.abs(aL) > c.hybImpactG * G;
+    this.stroke.update(0, aF, still, wMag, allowStart, impact, dt, c);
     const vy = this.stroke.vOut[1];
     const speed = Math.abs(vy);
     let rx = 0, ry = 0;

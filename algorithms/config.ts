@@ -161,6 +161,7 @@ export interface PipelineConfig {
   hybTimeoutNeedsStill: boolean; // after a stroke times out (hybTMaxS), no new stroke until the hand has been still
   hybMovingGravityTauS: number; // while moving with no stroke and |a| ≈ 1 g, pull gravity toward the accel, s (0 = off)
   hybSettleGravityMul: number;  // …during the settle after a stroke, that time constant is this many times longer (a return push starts there)
+  hybImpactG: number;           // a sideways jolt above this (a quick slide stopping) cancels any forward stroke, none until still (0 = off)
   hybVDeadband: number;         // stroke speed below this moves nothing, m/s
   hybAccGainMin: number;        // px per metre at slow speed (laptop-screen px)
   hybAccGainMax: number;        // px per metre at fast speed
@@ -320,6 +321,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   hybTimeoutNeedsStill: true,
   hybMovingGravityTauS: 0.5,
   hybSettleGravityMul: 1,
+  hybImpactG: 0.3,
   hybVDeadband: 0.03,
   hybAccGainMin: 8000,
   hybAccGainMax: 25000,
