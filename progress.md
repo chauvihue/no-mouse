@@ -13,7 +13,7 @@ The real MPU-6050 now drives the cursor at 1,000 readings a second, using the ac
 | Default motion | Accel-only Kalman gravity filter + stroke tracker (push → brake → halt), deciding on a 12 Hz low-pass with thresholds relative to each stroke, learning the gravity leak at each stop, and a desk-vibration sliding detector so steady pans glide. |
 | Taps | Switched off (detection, click freeze, simulated tap jolts) until motion is right. Real sliding vibration alone sets the tap detector off. |
 | Testing | Simulator with a known true path + `npm run verify` (all checks pass). One real scripted recording (Nov 25), scored with npm run bench:real; the simulator's default sensor now copies its vibration, gyro drift and wobble. |
-| No Mouse hybrid | Optional motion model in the browser lab (the Ash branch, Dec 3–4): gyro swing → x, stroke-gated accelerometer → y. Left/right works (24/24 moves in the right direction on Dec 4). Up/down is being fixed: on the rotated mount forward = sensor −x (inferred), and a sideways-jolt gate cuts up/down wobble 6,962 → 932 px. The No Mouse firmware (`src/`) is not used yet. |
+| No Mouse hybrid | Optional motion model in the browser lab (the Ash branch, Dec 3–4): gyro swing → x, stroke-gated accelerometer → y. Left/right works (24/24 moves in the right direction on Dec 4). Up/down is being fixed: on the rotated mount forward = sensor −x (inferred), and a sideways-jolt gate cuts up/down wobble 6,962 → 932 px. The No Mouse firmware (`src/`) is not used yet. A second model, "No Mouse tilt" (gyro swing → x, wrist tilt → y, Dec 4), works quite a bit better on the board than the push-based y and is the better option for now. |
 | Waiting on | A second recording with a 5 s still start and \~1 s pauses, so the leak learner has stops to learn from. Bluetooth already arrives at ≈1000 Hz; still to check: readings lost over a longer run, and a run on a power bank with no cable. |
 
 ## Milestones so far
@@ -22,6 +22,8 @@ Nine milestones in about two weeks took the project from an empty sketch to a li
 
 | Date | Milestone | Result |
 | --- | --- | --- |
+| Dec 4 | No Mouse tilt model | New motion model "No Mouse tilt (gyro swing → x, wrist tilt → y)": the up/down axis comes from the wrist tilt rate, not from accelerometer pushes. Tested on the board: works quite a bit better than the push-based y. The No Mouse hybrid's output is unchanged. |
+| Dec 4 | Push-based y diagnosed on a free session | 62 s free session: of 24 up/down strokes, 15 matched the hand, 5 went the wrong way, 4 happened with the hand still. Gentle pushes were cut off early, and each push's braking started a stroke the other way. Four fixes tried, none kept. |
 | Dec 4 | Hybrid forward-axis selector | Dropdown "Hybrid: forward (to fingertips) is" (+x / −x / +y (team mount) / −y). The browser remembers the forward axis and the motion model; everything else still resets on reload. |
 | Dec 4 | Hybrid sideways-jolt gate + forward = −x | On the Dec 3–4 takes, up/down wobble on sideways moves 28,280 px (+x) → 6,962 px (−x) → 932 px (−x + gate). |
 | Dec 4 | imu\_testing builds again | Platform pinned to pioarduino 55.03.313 (Arduino core 3.3.13). |
@@ -264,12 +266,42 @@ Runaway guards (lab only, not in the firmware):
 
 The forearm-swing correction only helps with forward = −x, and −x is within about 5° of the best direction, so forward = −x for this mount. The 5d section now has a dropdown "Hybrid: forward (to fingertips) is" (+x / −x / +y (team mount) / −y). The browser remembers the forward axis and the motion model (localStorage, `simulation/src/ui/prefs.ts`); everything else still resets on reload. Recording headers include "(forward = sensor −x)" etc. when the hybrid is selected.
 
+### No Mouse tilt and the push-based y (Dec 4)
+
+The Ash branch analysed a free session and added a second motion model whose y does not use pushes.
+
+**Free session** (`data/imu_session_2026-12-04T06-41-13-060Z.csv`): 62 s, No Mouse hybrid, forward = sensor −x. Replaying it reproduces the live cursor (correlation 0.99 on x, 1.00 on y). The offline reference was rest-to-rest integration: velocity integrated between stillness periods, with its linear drift removed so it is zero at both ends.
+
+| Up/down strokes (24) | Count |
+| --- | --- |
+| Matched the hand's direction | 15 |
+| Went the wrong way | 5 |
+| Happened while the hand was about still | 4 |
+
+- Right-way strokes started with the hand at rest. Wrong-way ones started while the hand was already moving at 0.1–0.2 m/s.
+- Cause: gentle pushes were cut off early. Of all 55 strokes in the session (most too short to move the cursor 5 px, so not among the 24 above), 41 ended on "speed below `hybVEnd` (0.03 m/s)", almost all at 74–75 ms and still accelerating.
+- 14 more ended on "hand still" in the middle of a push. Stillness is judged from \|a\|, and a 0.05 g horizontal push changes \|a\| by only about 0.1%. The push is then also learned as gravity.
+- Each push's braking then started a stroke in the opposite direction.
+
+**No Mouse tilt** (Motion model "No Mouse tilt (gyro swing → x, wrist tilt → y)", code `'hybrid-tilt'` in `algorithms/motion/hybrid.ts`, commit 2baa4be):
+
+- x is the same forearm-swing yaw rate as in the hybrid.
+- y is the wrist tilt rate (rotation about the across-the-hand axis, fingertips up/down), through the same deadband and speed-dependent gain curve as x: `hybTilt*` settings, 3 °/s deadband, 20–60 px/°, plus an up/down switch.
+- The accelerometer stroke detector is off in this mode. The No Mouse hybrid is unchanged: its bench output is byte-identical.
+- Sign check against gravity on two recordings (fingertips down vs. accel along forward): correlation −0.72 and −0.47. So fingertips up = cursor up, with forward = −x.
+- On the Nov 27 panning takes, sideways slides moved y by ±22–50 px with tilt, against hundreds of px with pushes.
+- `npm run bench:hybrid -- '{"motionModel":"hybrid-tilt"}'` scores it.
+- Live, on the board: it "works quite a bit better" than the push-based y. At the same gain per degree, tilt feels stronger than the forearm swing, because the wrist tilts much more freely. Suggested starting point: tilt gains about half (10 / 30 px/°).
+
 ## What didn't work
 
 Most failures came from one of three things: shared I2C traffic, a buffer too small for 1 kHz, or a filter that can't tell tilt from motion. Newest first.
 
 | What went wrong | Root cause | Fix or lesson |
 | --- | --- | --- |
+| Hybrid, Dec 4: a longer minimum stroke time (`hybTMinS` 0.15–0.5 s), a lower end speed (`hybVEnd` 0.015), a longer settle (0.5 s) | Tried on the Dec 4 free session to stop gentle pushes being cut off at 74–75 ms | Dropped: no real change in right-way / wrong-way strokes. |
+| Hybrid, Dec 4: ending a stroke on low speed only once it is slowing | Tried on the Dec 4 free session | Dropped: right-way strokes 16 → 20, but wrong-way 5 → 7. |
+| Hybrid, Dec 4: a vector stillness check (\|a − gravity\| < 0.02–0.03 g) instead of \|a\| | Tried on the Dec 4 free session. Gravity is only re-learned while still, so a slightly-off estimate never counts as still again | Dropped: much worse. Push-based y was replaced by wrist tilt in the "No Mouse tilt" model instead. |
 | Hybrid, Dec 4: other ways to cut up/down wobble on sideways moves: a lower rotation gate (`hybRotGateDps` 30 / 60), a higher push threshold (`hybAStartG` 60 / 80 mg), a tilt start gate at 40 / 60 °/s | Tried on the Dec 3–4 takes with forward = −x | Dropped: the rotation gate made wobble worse (19,479 / 9,120 px); the push threshold was inconsistent or worse; the tilt gate did nothing. The sideways-jolt gate was kept instead. |
 | Hybrid, Dec 4: impact gate on all directions at 0.4 g | A quick real push reaches about 0.4–0.6 g itself, so a strength limit alone can't tell it from a hard stop | Dropped: it killed real quick forward pushes on the Nov 25 session (13,929 → 604 px). The gate now acts on sideways jolts only (`hybImpactG` 0.3 g). |
 | Hybrid, Dec 4: forward axis rotated ±5–40° away from −x | Tried on the Dec 3–4 takes | Worse than −x; forward = −x kept for this mount. |
@@ -319,6 +351,12 @@ New from the No Mouse hybrid (Dec 3–4):
 - [ ] Check the swing gain on the lab pad: one 10 cm slide reached 1,100–1,800 pad px unclamped, with 40–100° of measured turn per move, much more than a pure forearm swing.
 - [ ] Port the lab-only guards and the forward-axis fix to the firmware (none are there yet).
 
+New from the No Mouse tilt model (Dec 4):
+
+- [ ] Tune the tilt gains and deadband live, and make the chosen values the defaults. Sliders reset on reload; only the motion model and forward axis are remembered.
+- [ ] Consider a combined model (tilt + push) only if tilt alone feels limiting.
+- [ ] Neither No Mouse lab model (hybrid, tilt) is in the `src/` firmware yet.
+
 New from the Bluetooth stream (Dec 1):
 
 - [x] First run on the board: flash, Connect Bluetooth in Chrome or Edge, readings arrive (Dec 2).
@@ -350,6 +388,7 @@ Every step gets a row here, newest first, with what changed and what the numbers
 
 | Date | Change | Why / result |
 | --- | --- | --- |
+| Dec 4 | The Ash branch: new motion model "No Mouse tilt" (`'hybrid-tilt'` in `algorithms/motion/hybrid.ts`, commit 2baa4be): x from the gyro swing, y from the wrist tilt rate, `hybTilt*` settings (3 °/s deadband, 20–60 px/°, up/down switch), accelerometer stroke detector off. Analysed the 62 s free session `imu_session_2026-12-04T06-41-13-060Z.csv`. | The hybrid's bench output is byte-identical. Free session, 24 up/down strokes: 15 right way, 5 wrong way, 4 with the hand still; gentle pushes were cut off early (41 strokes ended on speed below 0.03 m/s at 74–75 ms; 14 ended on "hand still" mid-push). Longer stroke time, lower end speed, longer settle, slowing-only end (right 16 → 20 but wrong 5 → 7) and a vector stillness check (much worse) were all dropped. Tilt sign checked against gravity (correlation −0.72, −0.47). Nov 27 sideways slides: y ±22–50 px with tilt, hundreds with pushes. On the board it works quite a bit better than push-based y; suggested start: gains 10 / 30 px/°. |
 | Dec 4 | The Ash branch: two guided panning v1 takes with the sensor on a rotated mount (take 01 by mistake with the stroke tracker). Hybrid: sideways-jolt gate (`hybImpactG` 0.3 g, on), forward-axis dropdown under 5d, forward axis and motion model remembered by the browser (`prefs.ts`), forward axis named in recording headers. imu\_testing pinned to pioarduino 55.03.313 (Arduino core 3.3.13). | Take 02 replays exactly (correlation 1.00). Left/right 24/24; up/down pinned at the top edge 48 of 105 s, because this mount is rotated 90°: forward = −x. Up/down wobble on sideways moves 28,280 (+x) → 6,962 (−x) → 932 px (−x + gate); still-step drift 1,939 → 600 px; Nov 25 quick sideways y 1,410 → 0 px, quick forward/back −11%. Lower rotation gate, higher push threshold, tilt gate, all-direction impact gate and rotated axes were worse. The core 3.3.13 pin fixes the build: core 2.x lacks `requestConnParams`, core 4.0 removed `BLEDevice.h`. |
 | Dec 3 | The Ash branch: No Mouse firmware (`src/`, env `no_mouse`) fixed for the team's board. Hybrid method ported to the lab as a motion model (5d sliders) with `npm run bench:hybrid`. Forward axis +x → +y; runaway guards (gravity re-learned while moving, timeout needs still, optional tilt start gate). | Firmware runs as a Bluetooth HID mouse but is not used for now. Other models' outputs identical (verify, bench:real, bench:moves, bench:pan, analyze:clicks). Nov 25 forward/back y 179 / 366 → 14,163 / 6,019 px; Nov 27 wrist-rock steps 7,400 / 40,000 → 260 / 770 px. |
 | Dec 2 | Bluetooth stream tried on the board. Firmware additions: idle links are dropped (keepalive characteristic, written by the app every second; subscription check 5 s after connecting); I2C moved to SDA 8 / SCL 17; default target is now the S3's built-in USB port (`esp32s3_uart` for the CP2102N port), where serial no longer waits when nobody reads the port, which had starved Bluetooth. | It runs: Connect Bluetooth finds "no-mouse IMU" and readings reach the app at ≈1000 Hz, so Windows keeps up with the full rate. The board was still powered over USB. Not yet measured: readings lost, packet size (MTU), delay, running on a power bank. |
