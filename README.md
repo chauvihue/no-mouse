@@ -103,6 +103,15 @@ The tools need Python with `pip install pyserial pandas matplotlib numpy`. Close
 3. **Ruler slides.** Slide 5, 10 and 20 cm sideways and log it. Check the `yaw_deg` column: a consistent yaw per cm means Hybrid's gyro x-axis will feel like translation. Do the same forward/back and check that the cursor moves one way only (no backlash).
 4. **Try all three modes** (`m`) on the same pointing task and keep whichever feels best.
 
+## Testing panning without the firmware (browser lab)
+
+The hybrid method is also in the team's browser pipeline as the motion model **No Mouse hybrid** (`algorithms/motion/hybrid.ts`, a port of `motion_frontend` + `stroke_detector` + the Hybrid branch of `pointer_mapper`). Its defaults mirror `src/config.h`. You can try it without pairing anything:
+
+- **Live, on screen:** flash `firmware/imu_testing` (it streams the raw IMU over USB and Bluetooth), then `cd simulation && npm run dev`. Connect, pick *Motion model → No Mouse hybrid*, and move. The cursor only moves inside the page, so the real mouse is untouched. The sliders under **5d · No Mouse hybrid** change gains and thresholds live. The *Recorder* saves a CSV you can replay.
+- **Measurements in a CSV:** `cd simulation && npm run bench:hybrid` replays the labelled panning takes in `data/`. It writes one row per move to `logs/hybrid_*.csv` (forearm swing in °, cursor x/y in laptop px, estimated hand travel in cm, right direction yes/no) and prints a per-speed summary. Pass your own guided recording (`npm run bench:hybrid -- ../data/my_take.csv`) or override settings (`npm run bench:hybrid -- '{"hybGyroGainMin":30}'`).
+
+The firmware itself has its own CSV log (`l`, or `tools/capture_log.py`, see above) for checking the real device.
+
 ## Tuning order
 
 Change one thing at a time, all in `src/config.h`:
@@ -122,6 +131,7 @@ Change one thing at a time, all in `src/config.h`:
 
 - **Constant-speed glides are invisible.** The accelerometer only sees speeding up and slowing down. Strokes therefore time out at `T_MAX_S`, so short, deliberate pushes work best.
 - **Slow forward/back pushes are ignored.** A stroke starts only above `A_START` (0.04 g), so a 10 cm push has to take about 1.2 s or less. Left/right (gyro) has no such limit.
+- **A long, slow wrist tilt can run the cursor away up/down.** While moving, gravity is carried by the gyro alone. After several seconds of rocking, a few degrees of error leave about 0.05 g of fake forward acceleration, which is above `A_START`. Each stroke then times out at `T_MAX_S` and the next one restarts straight from *settle*. On the recorded "rock the wrist" step this was up to ~27,000 px (`npm run bench:hybrid`). Brief tilts are fine.
 - **Forward/back distance is approximate.** The direction should be reliable; the distance per push will vary somewhat. Expect to rely on visual feedback, as with any air mouse.
 - **The tuning values are starting points.** Nobody has published tuned values for a hand-mounted translation mouse, so the logs are how you find yours.
 - **Clicks are buttons for now.** They freeze the cursor for `CLICK_FREEZE_MS` after each press and release.

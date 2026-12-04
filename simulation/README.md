@@ -192,6 +192,14 @@ Simulator results (MPU-6050 noise, 3° wrist wobble, 5 seeds; `npm run verify` s
 
 Very slow strokes (1 cm over 0.5–0.8 s, peak acceleration ≈ 0.01–0.02 g) are still unreliable in both models, and often come out backwards. Everything that learns "rest" (the fusion's still-mode correction, the tracker's rest reference) slowly absorbs a push that weak, leaving only the braking. The sliders under **5b · Stroke tracker** tune all of this.
 
+**No Mouse hybrid** (`../algorithms/motion/hybrid.ts`) is the method from the No Mouse firmware (`../src/`), ported line for line:
+
+- Sideways (x) comes from the gyro: the yaw rate about world-up, i.e. the forearm swinging about a planted elbow.
+- Forward/back (y) comes from a stroke-gated accelerometer, integrated once with a locked direction.
+- Gravity is learned at rest and carried by the gyro while moving.
+
+It has its own stillness detector, filters and gains (sliders under **5d · No Mouse hybrid**), and it bypasses the fusion, stroke tracker and sliding detector, so choosing it changes nothing for the other models. `npm run bench:hybrid` replays the labelled panning takes through it and writes per-move measurements to `../logs/hybrid_*.csv`. Note that those takes are hand *slides*, not forearm swings, so the swing they show (2–5° per 10 cm) is smaller than the gesture the method is built for.
+
 #### Rest-to-rest correction (optional)
 
 Motion model **Stroke + rest-to-rest correction (gyro mode)** (`motionModel: 'segment'`, `../algorithms/pipeline.ts`, `segment*` settings in `config.ts`). The cursor moves live from the stroke tracker (`segLive: 'stroke'`). When the hand is at rest again (quiet gyro and a steady accelerometer), the move's acceleration is re-integrated with velocity forced to zero at both ends, and the cursor is corrected to that end point. A tilt gate skips the correction if the wrist rotated more than 6° during the move (a tilt, not a slide). It is opt-in: the default stays *plain double integration* until chosen, and the app keeps the stroke tracker. Accel-only modes are not supported well.

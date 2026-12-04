@@ -91,6 +91,16 @@ export function buildPipelineSliders(host: HTMLElement, P: () => PipelineConfig,
   add('gainK', 'Gain k', 0, 10000, 100, f0('px/m'));
   add('gainV0', 'Gain v0', 0.5, 30, 0.5, f1('cm/s'), undefined, 100);
   add('gainLinear', 'Linear gain (curve off)', 500, 10000, 100, f0('px/m'));
+  host.appendChild(heading('5d · No Mouse hybrid (motion model)'));
+  add('hybGyroDeadbandDps', 'Hybrid: swing deadband', 0, 15, 0.5, f1('°/s'));
+  add('hybGyroGainMin', 'Hybrid: swing gain (slow)', 5, 100, 1, f0('px/°'));
+  add('hybGyroGainMax', 'Hybrid: swing gain (fast)', 5, 200, 1, f0('px/°'));
+  add('hybAStartG', 'Hybrid: push starts at', 5, 150, 1, f0('mg'), undefined, 1000);
+  add('hybYawStartGateDps', 'Hybrid: no push during swing >', 0, 200, 5, f0('°/s'));
+  add('hybAccGainMin', 'Hybrid: push gain (slow)', 1000, 40000, 500, f0('px/m'));
+  add('hybAccGainMax', 'Hybrid: push gain (fast)', 1000, 60000, 500, f0('px/m'));
+  add('hybForearmRadiusM', 'Hybrid: elbow → sensor', 0.1, 0.5, 0.01, f0('cm'), undefined, 100);
+  add('hybPxScale', 'Hybrid: screen px → pad px', 0.1, 2, 0.05, f2('×'));
   host.appendChild(heading('8–9 · Click freeze & clicks (tap sliders: legacy source only)'));
   add('freezePreMs', 'Freeze: roll back', 0, 60, 1, f0('ms'));
   add('freezePostMs', 'Freeze: hold after', 0, 250, 5, f0('ms'));

@@ -55,7 +55,7 @@ export const INFO: Record<string, string> = {
 
   // ── pipeline modes ──
   fusionMode: 'How tilt (gravity) is tracked. "Accel" modes move the cursor from the accelerometer alone and ignore the gyro (Kalman or complementary filter). Madgwick fuses gyro and accel. Gyro only never corrects with the accel. Static freezes orientation at the start. Switching recalibrates.',
-  motionModel: 'How acceleration becomes cursor motion. Stroke tracker: a stroke starts in the direction of the first push, only braking along it counts, and velocity is set to 0 when braking ends. Plain integration: velocity = integral of acceleration all the time. Stroke + rest correction: integrate each move from rest to rest, then remove its drift when the hand comes to rest.',
+  motionModel: 'How acceleration becomes cursor motion. Stroke tracker: a stroke starts in the direction of the first push, only braking along it counts, and velocity is set to 0 when braking ends. Plain integration: velocity = integral of acceleration all the time. Stroke + rest correction: integrate each move from rest to rest, then remove its drift when the hand comes to rest. No Mouse hybrid: the firmware\'s method (algorithms/motion/hybrid.ts). With the elbow planted, a sideways slide swings the forearm and the gyro\'s turning rate moves the cursor left/right; forward/back pushes are accelerometer strokes whose direction is locked, so the slowdown can\'t pull the cursor back. It has its own stillness test, gains and smoothing (the hyb… settings), so fusion mode and steps 2–7 don\'t affect it; the hand must point along the sensor\'s +x axis (hybForwardAxis) for forward/back.',
   adaptiveBeta: 'Madgwick fusion gain: trust the accelerometer more while the hand is still and the gyro more while it moves. Off: one fixed gain ("Madgwick β (non-adaptive)").',
   biasTracking: 'Keeps refining the gyro bias whenever the hand is still, so slow sensor warm-up drift is corrected. Off: the bias stays at its start-up value.',
 
@@ -94,6 +94,15 @@ export const INFO: Record<string, string> = {
   'p.gainK': 'How much the gain grows with speed (px per metre): gain = gMin + k·ln(1 + speed/v0). Larger = fast flicks travel much farther than slow moves.',
   'p.gainV0': 'Speed scale of the gain curve (cm/s): the gain starts to rise around this hand speed. Lower = the speed boost kicks in earlier.',
   'p.gainLinear': 'Constant cursor gain (px per metre) used only when the speed curve is off.',
+  'p.hybGyroDeadbandDps': 'No Mouse hybrid: forearm turning slower than this (°/s) moves nothing, and this much is subtracted from faster turning. Higher = no creep at rest, but very slow swings are lost. Firmware GYRO_DEADBAND_DPS.',
+  'p.hybGyroGainMin': 'No Mouse hybrid: cursor pixels per degree of forearm swing when turning slowly (fine control). Laptop-screen px; see "screen px → pad px". Firmware GYRO_GAIN_MIN.',
+  'p.hybGyroGainMax': 'No Mouse hybrid: pixels per degree when turning fast; the gain rises from the slow value with turning speed up to this. Firmware GYRO_GAIN_MAX.',
+  'p.hybAStartG': 'No Mouse hybrid: a forward/back push only starts a stroke above this acceleration (mg). Lower catches gentler pushes but also tremor and tilt. Firmware A_START.',
+  'p.hybYawStartGateDps': 'No Mouse hybrid: while the forearm turns faster than this, no forward/back stroke can start, so a sideways swing is not read as a push. Higher = diagonal moves keep their up/down part more often. Firmware YAW_START_GATE_DPS.',
+  'p.hybAccGainMin': 'No Mouse hybrid: cursor pixels per metre of forward/back hand travel at slow speed. Firmware ACC_GAIN_MIN.',
+  'p.hybAccGainMax': 'No Mouse hybrid: pixels per metre at fast speed; the gain rises with hand speed up to this. Firmware ACC_GAIN_MAX.',
+  'p.hybForearmRadiusM': 'No Mouse hybrid: distance from the elbow to the sensor. Used to cancel the pull toward the elbow that a sideways swing causes (which would look like a backward push), and to turn swing angle into the hand-distance estimate (pos_x). Firmware FOREARM_RADIUS_M.',
+  'p.hybPxScale': 'No Mouse hybrid: the gains are in laptop-screen pixels (as the firmware sends them); this scales them to the desk pad here, which is about half a laptop screen wide.',
   'p.freezePreMs': 'Click freeze: on a tap, the cursor is rolled back this far before the tap onset, so the finger tap does not shift the pointer.',
   'p.freezePostMs': 'Click freeze: the cursor is held for this long after a tap. Longer = steadier clicks but the cursor is stuck longer.',
   'p.tapThresholdG': 'Legacy click source only. Tap detection: peak of the high-passed acceleration needed to trigger a tap. Lower = lighter taps found but more false triggers from motion.',

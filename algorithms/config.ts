@@ -6,8 +6,9 @@ export type FusionMode = 'madgwick' | 'gyro-only' | 'static' | 'accel-complement
 
 /** Modes that move the cursor from the accelerometer alone (the gyro is ignored for motion). */
 export const isAccelOnly = (m: FusionMode): boolean => m === 'accel-complementary' || m === 'accel-kalman';
-/** How linear acceleration becomes cursor motion: one continuous integration, or stroke by stroke. */
-export type MotionModel = 'integrate' | 'stroke' | 'segment';
+/** How linear acceleration becomes cursor motion: one continuous integration, or stroke by stroke.
+ *  'hybrid' is the No Mouse firmware's method (motion/hybrid.ts): gyro yaw for x, accel strokes for y. */
+export type MotionModel = 'integrate' | 'stroke' | 'segment' | 'hybrid';
 export type SegLive = 'raw' | 'stroke';
 export type ClassifierKind = 'logistic' | 'centroid';
 export type ClickSource = 'model' | 'legacy';
@@ -130,6 +131,44 @@ export interface PipelineConfig {
   strokeRelFrac: number;        // braking / pushing again counts only above this fraction of the stroke's own peak
   strokeLeakGain: number;       // learn the gravity leak from the velocity left over each time the hand stops (0 = off)
 
+  // 5d. Hybrid (motionModel 'hybrid', see motion/hybrid.ts): the No Mouse firmware's method. It has its own
+  // stillness test, gravity/bias learning, stroke detector, gains and smoothing, so steps 2–7 above don't
+  // move the cursor in this mode. Defaults = the firmware's src/config.h (sample counts there are times here).
+  hybForwardAxis: [number, number, number]; // sensor axis pointing to the fingertips (firmware SENSOR_FORWARD_AXIS)
+  hybCentripetal: boolean;      // cancel the ω²·r pull of a forearm swing on the forward axis
+  hybForearmRadiusM: number;    // elbow → sensor distance, m (also turns yaw into the pos_x estimate)
+  hybStillWindowMs: number;     // stillness window over |a|
+  hybStillAccDevG: number;      // | |a| − |g| | below this, g
+  hybStillSdG: number;          // spread (std) of |a| over the window below this, g
+  hybStillGyroDps: number;      // |ω| below this
+  hybStillHoldMs: number;       // all three this long ⇒ still
+  hybGravityTauS: number;       // gravity re-converges this fast at rest
+  hybGyroBiasTauS: number;      // gyro bias tracks this fast at rest
+  hybAccLpfHz: number;          // low-pass on the linear accel (0 = off)
+  hybADeadbandG: number;        // soft deadband on linear accel, g
+  hybAStartG: number;           // accel needed to start a stroke, g…
+  hybStartMs: number;           // …for this long
+  hybVEnd: number;              // stroke ends when its speed falls below this, m/s…
+  hybTMinS: number;             // …but not before this
+  hybTMaxS: number;             // hard stroke timeout
+  hybVMax: number;              // speed clamp, m/s
+  hybVelLeakTauS: number;       // leak inside a stroke (0 = none)
+  hybSettleMaxS: number;        // after a stroke, reverse strokes are blocked this long
+  hybRotGateDps: number;        // skip integration while rotating faster than this
+  hybYawStartGateDps: number;   // no forward stroke starts during a sideways swing faster than this
+  hybVDeadband: number;         // stroke speed below this moves nothing, m/s
+  hybAccGainMin: number;        // px per metre at slow speed (laptop-screen px)
+  hybAccGainMax: number;        // px per metre at fast speed
+  hybAccGainSlope: number;      // extra px/m per (m/s)
+  hybGyroDeadbandDps: number;   // yaw rate below this moves nothing
+  hybGyroGainMin: number;       // px per degree at slow rotation
+  hybGyroGainMax: number;       // px per degree at fast rotation
+  hybGyroGainSlope: number;     // extra px/deg per °/s
+  hybOneEuroMinCutoffHz: number;// 1-euro filter on the cursor rate
+  hybOneEuroBeta: number;
+  hybOneEuroDCutoffHz: number;
+  hybPxScale: number;           // laptop-screen px → px of this app's desk pad (the pad is ~half a laptop screen)
+
   // 6. Deadzone
   deadzoneMps: number;
 
@@ -249,6 +288,41 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   strokeLpHz: 12,
   strokeRelFrac: 0.25,
   strokeLeakGain: 0.2,
+
+  hybForwardAxis: [1, 0, 0],
+  hybCentripetal: true,
+  hybForearmRadiusM: 0.30,
+  hybStillWindowMs: 64,
+  hybStillAccDevG: 0.04,
+  hybStillSdG: 0.015,
+  hybStillGyroDps: 6,
+  hybStillHoldMs: 60,
+  hybGravityTauS: 0.25,
+  hybGyroBiasTauS: 2.0,
+  hybAccLpfHz: 30,
+  hybADeadbandG: 0.010,
+  hybAStartG: 0.040,
+  hybStartMs: 6,
+  hybVEnd: 0.03,
+  hybTMinS: 0.08,
+  hybTMaxS: 1.5,
+  hybVMax: 1.5,
+  hybVelLeakTauS: 0,
+  hybSettleMaxS: 0.25,
+  hybRotGateDps: 120,
+  hybYawStartGateDps: 25,
+  hybVDeadband: 0.03,
+  hybAccGainMin: 8000,
+  hybAccGainMax: 25000,
+  hybAccGainSlope: 30000,
+  hybGyroDeadbandDps: 3,
+  hybGyroGainMin: 20,
+  hybGyroGainMax: 60,
+  hybGyroGainSlope: 0.4,
+  hybOneEuroMinCutoffHz: 2.0,
+  hybOneEuroBeta: 0.005,
+  hybOneEuroDCutoffHz: 1.0,
+  hybPxScale: 0.5,
 
   deadzoneMps: 0.0025,
 

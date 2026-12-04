@@ -14,6 +14,7 @@ import { madgwickUpdateIMU } from './fusion/madgwick.ts';
 import { GravityTracker } from './fusion/gravity.ts';
 import { StrokeTracker } from './motion/stroke.ts';
 import type { StrokePhase } from './motion/stroke.ts';
+import { HybridTracker } from './motion/hybrid.ts';
 import { DEG, G, quatFromEuler, quatFromGravity, quatYaw, rotateToWorld } from './shared/math.ts';
 import type { Quat, Vec3 } from './shared/math.ts';
 import { TapClassifier, extractFeatures } from './taps/classifier.ts';
@@ -92,6 +93,8 @@ export class Pipeline {
   /** Stroke-by-stroke motion (motionModel 'stroke'). */
   readonly stroke = new StrokeTracker();
   private strokeFrom = [0, 0, 0, 0]; // pos and cursor where the current stroke started
+  /** The No Mouse firmware's method (motionModel 'hybrid'): gyro yaw → x, accel strokes → y. */
+  readonly hybrid = new HybridTracker();
 
   // Segment model (motionModel 'segment'): one segment per move, from the stillness flag going false
   // to it going true again. Its lin is stored so the drift can be removed when the segment ends.
@@ -270,6 +273,7 @@ export class Pipeline {
         this.gravity.reset(ax, ay, az);
       }
       this.yawRef = quatYaw(this.q);
+      this.hybrid.reset(this.gravity.g, this.gyroBias, c); // 5d starts from the same calibration
       this.initialised = true;
       this.runStart = k + 1;
       this.lastStillK = k;
@@ -464,7 +468,8 @@ export class Pipeline {
     // Rest just confirmed while the normal test still sees sideways accel: the hand has been
     // at rest for the whole hold, so the motion integrated meanwhile came from the tilt error.
     // Undo it, like the click freeze does (the history ring covers ~0.5 s at 1 kHz).
-    if (atRest && this.restN === restNeed && !quietStill && !isFrozen) {
+    const hybModel = c.motionModel === 'hybrid'; // 5d moves the cursor by itself: no roll-backs from here
+    if (atRest && this.restN === restNeed && !quietStill && !isFrozen && !hybModel) {
       const back = Math.min(restNeed, k - this.runStart);
       if (back >= 1) {
         const hi = ((k - back) % RING) * 6;
@@ -494,7 +499,7 @@ export class Pipeline {
     const strokeModel = c.motionModel === 'stroke';
     const segModel = c.motionModel === 'segment';
     // (the segment model starts its segment exactly on the stillness edge, so it skips this re-integration)
-    if (wasStill && !this.still && c.enableZupt && !isFrozen && !strokeModel && !segModel) {
+    if (wasStill && !this.still && c.enableZupt && !isFrozen && !strokeModel && !segModel && !hybModel) {
       let vx = 0, vy = 0;
       for (let j = W - 1; j >= 1; j--) {
         const idx = ((k - j + RING * 1000) % RING) * 5;
@@ -544,6 +549,10 @@ export class Pipeline {
     } else if (segModel) {
       // ───────────── 5c. Segment integration (see segmentStep) ─────────────
       this.segmentStep(lin, dt, gx, gy, gz);
+    } else if (hybModel) {
+      // ───────────── 5d. Hybrid (the firmware's method): it moves the cursor itself, so 6–7 are skipped ─────────────
+      this.hybrid.step(ax, ay, az, s.gx, s.gy, s.gz, dt, c);
+      return this.hybridFinish(k, dt, isFrozen);
     } else {
       // ───────────── 5. Integration ─────────────
       if (!isFrozen) {
@@ -594,6 +603,35 @@ export class Pipeline {
     o.still = this.still;
     o.frozen = isFrozen;
     o.strokePhase = this.stroke.phase;
+    o.sliding = this.sliding;
+    return o;
+  }
+
+  /**
+   * 5d. End of a hybrid step: the cursor moves by the firmware's cursor rate (laptop px/s × hybPxScale),
+   * unless a click freeze is on. vel/pos hold the hand estimate (x from yaw × forearm radius, y from the
+   * stroke) and lin the hybrid's heading-frame accel, so recordings show what this mode used.
+   */
+  private hybridFinish(k: number, dt: number, isFrozen: boolean): StepOutput {
+    const c = this.cfg, o = this.out, h = this.hybrid;
+    o.lin[0] = -h.aLeft; o.lin[1] = h.aFwd; // x right, y forward
+    this.vel[0] = h.vel[0]; this.vel[1] = h.vel[1];
+    o.vOut[0] = h.vel[0]; o.vOut[1] = h.vel[1];
+    o.gain = 0;
+    if (!isFrozen) {
+      this.pos[0] += h.vel[0] * dt;
+      this.pos[1] += h.vel[1] * dt;
+      this.cursor[0] = clamp(this.cursor[0] + h.rate[0] * c.hybPxScale * dt, 0, c.screenW);
+      this.cursor[1] = clamp(this.cursor[1] + h.rate[1] * c.hybPxScale * dt, 0, c.screenH); // rate is already screen-down
+    }
+    const hi = (k % RING) * 6;
+    this.hist[hi] = this.vel[0]; this.hist[hi + 1] = this.vel[1];
+    this.hist[hi + 2] = this.pos[0]; this.hist[hi + 3] = this.pos[1];
+    this.hist[hi + 4] = this.cursor[0]; this.hist[hi + 5] = this.cursor[1];
+    o.phase = 'running';
+    o.still = h.still;
+    o.frozen = isFrozen;
+    o.strokePhase = h.stroke.state === 'stroke' ? 'speedup' : h.stroke.state === 'settle' ? 'settle' : 'idle';
     o.sliding = this.sliding;
     return o;
   }
