@@ -64,7 +64,7 @@ If a bias is over 150 mg or a scale is outside 90–110 %, the result is rejecte
 
 ### Click tester
 
-In the Live IMU card, the **Click tester** tool (enabled while the ESP32 is connected) opens a panel that checks left and right clicks live. Its **Model** select (Original, Tilt check, Tilt + typical tap, and **First (Nov 27 pm)**, the very first detector, which has no Teach) and **Teach** profile are also what the mouse itself clicks with (Pipeline steps → Click source = Click model, the default): switching the model or finishing Teach hands them to the pipeline at once, without resetting the cursor. Rest of the panel:
+In the Live IMU card, **Click tester** checks left and right clicks while the ESP32 is connected. **Across-tap tilt + wrist roll** is the default. It evaluates tilt across the tap and uses wrist roll to distinguish index from pinky after **Teach**. The mouse uses the same model and Teach profile when its click source is **Click model**. You can change the model or finish Teach during tracking.
 
 - **LEFT · index** and **RIGHT · pinky** pads flash and count each detected click. Below them: the last click's peak (g) and its confidence, and a strip of the last 3 s of the 20 Hz high-passed accel magnitude (the tap band) with the detection threshold (dashed) and each detected tap coloured by side.
 - Start-up takes about 1.5 s (history for the detector and a noise estimate). **Recalibrate** measures the noise level again. **Sensitivity** (0.5×–2×) lowers (above 1×) or raises the amplitude threshold and the tap test: 2× finds lighter taps and also more false ones. It never changes which finger a tap is assigned to.
@@ -82,7 +82,7 @@ How it works (`../algorithms/clicks/detector.ts`; `../algorithms/README.md` has 
 
 Check the live path without hardware: `npm run replay:clicks` feeds recordings through the same parser, rate probe and detector construction the page uses and checks the result against the offline numbers (also lost lines, a moving hand during start-up, sensitivity and the teach step), and through the whole mouse pipeline (same clicks as the detector alone, and a click does not move the cursor).
 
-To retrain after recording new guided clicks takes (`npm run train:clicks`, or pass the CSV paths after `--`; `--dry` prints without rewriting): the script reads every `clicks_*`, `clicks2_*` and `panning_*` recording in `../data`, finds candidates with the same detector, labels click windows from `guide_click`, treats clicks v2 non-click windows and the panning takes as negatives, reports leave-one-recording-out numbers (detection, side accuracy, events per minute on panning and in pauses, a 0.5× softer tap simulation, sensitivity 0.75 / 1.5), then rewrites `../algorithms/clicks/model.ts`. Do not edit that file by hand. `npm run analyze:clicks` is the older offline analysis of the click takes.
+Regenerate the default model with `npm run train:clicks -- --name=across-roll --tap=lratio,lhw,lpost150,prelf1s,lpre1s,prelf,gAngAcross --kick=0.5`. The trainer uses the click and panning recordings in `../data`, including clicks v3, and writes `../algorithms/clicks/models/across-roll.ts`. Use `--dry` to report results without writing the model.
 
 ### Recording a session
 
@@ -156,7 +156,7 @@ The screen edges also act as a wall: velocity pushing further out is dropped, so
 
 ### Motion model (Pipeline steps → Motion model)
 
-The app starts with the **stroke tracker**. **Plain double integration** is the old behaviour. Clicks (**8. Click freeze** and **9. Click detection**) start switched on with live input and replays, using the click model; in the simulator they start switched off (its vibration can set off the legacy trigger, and the simulator adds no tap jolts while they are off). Tick them under Pipeline steps to change that.
+With live input or replay, the cursor defaults to **No Mouse hybrid** for motion and **Across-tap tilt + wrist roll** for clicks. Both process the same IMU stream. Click freeze holds the hybrid cursor on an accepted tap. The simulator starts with the **stroke tracker** and clicks off. A saved motion or click model choice takes precedence over these defaults.
 
 **Panning (Dec 4 recording)** drives horizontal cursor motion from gyro yaw about the gravity axis. It uses the wrist's rotation during sideways desk slides, with a deadband and a penalty for pitch and roll. Try it with live IMU or replay the December 4 panning CSV. Use the same desk-slide motion as the recording, with a sideways swing of the forearm.
 
@@ -195,6 +195,24 @@ Simulator results (MPU-6050 noise, 3° wrist wobble, 5 seeds; `npm run verify` s
 | 5 cm stroke into the screen edge, bounce back | 570–760 px | 0 px | 540–650 px | 0 px |
 
 Very slow strokes (1 cm over 0.5–0.8 s, peak acceleration ≈ 0.01–0.02 g) are still unreliable in both models, and often come out backwards. Everything that learns "rest" (the fusion's still-mode correction, the tracker's rest reference) slowly absorbs a push that weak, leaving only the braking. The sliders under **5b · Stroke tracker** tune all of this.
+
+**No Mouse hybrid** (`../algorithms/motion/hybrid.ts`) is the browser port of Ash’s ESP32 mouse firmware.
+
+- Sideways (x) comes from the gyro: the yaw rate about world-up, i.e. the forearm swinging about a planted elbow.
+- Forward/back (y) comes from a stroke-gated accelerometer, integrated once with a locked direction.
+- Gravity is learned at rest and carried by the gyro while moving.
+
+It has its own stillness detector, filters and gains (sliders under **5d · No Mouse hybrid**), and it bypasses the fusion, stroke tracker and sliding detector, so choosing it changes nothing for the other models. `npm run bench:hybrid` replays the labelled panning takes through it and writes per-move measurements to `../logs/hybrid_*.csv`. Note that those takes are hand *slides*, not forearm swings, so the swing they show (2–5° per 10 cm) is smaller than the gesture the method is built for.
+
+Differences from the firmware, all in `hybrid.ts`/`config.ts`:
+
+- **Forward defaults to sensor +y** (`hybForwardAxis`). Use the forward-axis selector in **5d** for a rotated mount. Ash tested sensor −x on the rotated mount.
+- A hard sideways jolt cancels the forward stroke and prevents a new one until stillness is detected (`hybImpactG`).
+- **Two runaway guards:**
+  - Gravity is re-learned while moving, whenever no stroke is running and |a| ≈ 1 g (`hybMovingGravityTauS`, gentler during settle by `hybSettleGravityMul`).
+  - After a stroke times out, no new stroke starts until the hand is still (`hybTimeoutNeedsStill`).
+  - Optional: no stroke starts while the hand tilts fast (`hybTiltStartGateDps`, off by default).
+  - On the recordings: wrist-rock steps 7,400 / 40,000 px → 260 / 770 px; forward/back slides keep 95–100 % of their travel (one back-and-forth phase keeps ~65 %).
 
 #### Rest-to-rest correction (optional)
 

@@ -1,6 +1,6 @@
 import './style.css';
 import { addInfo, initInfo } from './info.ts';
-import { APP_PIPELINE_CONFIG, DEFAULT_PIPELINE_CONFIG, PIPELINE_STEPS } from '../../../algorithms/config.ts';
+import { APP_PIPELINE_CONFIG, DEFAULT_PIPELINE_CONFIG, LIVE_CURSOR_CONFIG, PIPELINE_STEPS } from '../../../algorithms/config.ts';
 import type { ClickSource } from '../../../algorithms/config.ts';
 import type { AnyClickModel } from '../../../algorithms/clicks/engine.ts';
 import type { FusionMode, MotionModel, PipelineConfig, StepKey, ClassifierKind } from '../../../algorithms/config.ts';
@@ -31,6 +31,7 @@ import { ClickTester } from './clicktest.ts';
 import { theme, invalidateTheme, fingerColor, withAlpha } from './theme.ts';
 import { buildPipelineSliders, buildSimSliders, buildTapSliders } from './settings.ts';
 import type { Bound } from './settings.ts';
+import { applyPrefs, savePref } from './prefs.ts';
 import { abChart, ablationChart, confusionHTML, scatterSVG, strokePathSVG, driftSVG, installTooltip, fmtNum } from './charts.ts';
 import type { AblationRow } from './charts.ts';
 import { ACCEL_FACES, accelFaceFromMean, accelCalFromFaces } from '../../../algorithms/calibration/accel-six-face.ts';
@@ -39,15 +40,12 @@ import type { AccelFace } from '../../../algorithms/calibration/accel-six-face.t
 // ───────────────────────── state ─────────────────────────
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-// The app starts with the accelerometer-only Kalman mode (no gyro for cursor motion) and the
-// stroke tracker; the headless checks in scripts/verify.ts keep the Madgwick + integrate default.
-// Mouse clicks are on, from the click model picked in the Click tester (clickSource 'model'); the old threshold
-// trigger (which a flick or sliding vibration could set off, and whose freeze then swallowed the movement) is the
-// 'legacy' source, still used by the simulator. The sliding detector (4c) is on. See APP_PIPELINE_CONFIG.
+// The simulated hand starts with the stroke tracker. Live IMU and replay default to the hybrid cursor.
 const session = new Session(cloneSimConfig(DEFAULT_SIM_CONFIG), { ...APP_PIPELINE_CONFIG });
 const S = (): SimConfig => session.sim.cfg;
 const STROKE_PHASE_TEXT: Record<StrokePhase, string> = { idle: 'at rest', speedup: 'stroke: speeding up', slowdown: 'stroke: slowing down', settle: 'stroke over' };
 const P = (): PipelineConfig => session.pipe.cfg;
+let motionModelChoice = applyPrefs(P());
 const hand = new HandModel(S().handOmega);
 const plotBuf = new PlotBuffer(6, 1000);
 const plotView = new PlotView($<HTMLCanvasElement>('plots'));
@@ -116,13 +114,18 @@ clickTest.pushChoice();
 
 // Click source: the user's choice is on the Pipeline steps card. The simulator's made-up taps only mean something to
 // the legacy detector, so the simulator always runs legacy; live and replayed recordings use the choice.
-let clickSourceChoice: ClickSource = APP_PIPELINE_CONFIG.clickSource;
+let clickSourceChoice: ClickSource = LIVE_CURSOR_CONFIG.clickSource;
 // Clicks on/off and the click freeze are remembered per input: real input starts with clicks on, the simulator
 // with them off (as before: its vibration preset can set off the legacy trigger, and the freeze would swallow motion).
 const clickFlags = {
   sim: { enableTaps: false, enableClickFreeze: false },
-  real: { enableTaps: APP_PIPELINE_CONFIG.enableTaps, enableClickFreeze: APP_PIPELINE_CONFIG.enableClickFreeze },
+  real: { enableTaps: LIVE_CURSOR_CONFIG.enableTaps, enableClickFreeze: LIVE_CURSOR_CONFIG.enableClickFreeze },
 };
+function syncMotionModel(): void {
+  const preset = source === 'sim' ? APP_PIPELINE_CONFIG : LIVE_CURSOR_CONFIG;
+  P().motionModel = motionModelChoice ?? preset.motionModel;
+  $<HTMLSelectElement>('motionModel').value = P().motionModel;
+}
 function syncClickSource(): void {
   const eff: ClickSource = source === 'sim' ? 'legacy' : clickSourceChoice;
   P().clickSource = eff;
@@ -325,7 +328,7 @@ let guidedRun: { script: GuideScript; take: number; started: Date } | null = nul
 
 function toggleRecording(guided: GuideScript | null = null): void {
   if (!sessionRec.recording) {
-    const mode = `${$<HTMLSelectElement>('fusionMode').selectedOptions[0]?.textContent ?? P().fusionMode}, ${$<HTMLSelectElement>('motionModel').selectedOptions[0]?.textContent ?? P().motionModel}`;
+    const mode = `${$<HTMLSelectElement>('fusionMode').selectedOptions[0]?.textContent ?? P().fusionMode}, ${$<HTMLSelectElement>('motionModel').selectedOptions[0]?.textContent ?? P().motionModel}${P().motionModel === 'hybrid' ? ` (forward = sensor ${P().hybForwardAxis.map((v, i) => v ? (v > 0 ? '+' : '-') + 'xyz'[i] : '').join('')})` : ''}`;
     const cal = `accel cal: bias [${P().accelBias.map(v => (v * 1000).toFixed(1)).join(', ')}] mg, scale [${P().accelScale.map(v => (v * 100).toFixed(2)).join(', ')}] %`;
     const meta = `${new Date().toISOString()} · input: ${source === 'live' ? 'live IMU' : source === 'replay' ? 'replayed file' : 'simulation'} · cursor mode: ${mode} · ${P().sampleRateHz} Hz · ${cal}`;
     const info = {
@@ -455,10 +458,17 @@ for (const st of PIPELINE_STEPS) {
   addInfo(lab, 'fusionMode');
   const labM = document.createElement('label');
   const selM = document.createElement('select');
-  selM.innerHTML = '<option value="stroke">Stroke tracker (push → brake → halt)</option><option value="integrate">Plain double integration</option><option value="segment">Stroke + rest-to-rest correction (gyro mode)</option><option value="panning">Panning (Dec 4 recording)</option>';
+  selM.innerHTML = '<option value="stroke">Stroke tracker (push → brake → halt)</option>' +
+    '<option value="integrate">Plain double integration</option><option value="segment">Stroke + rest-to-rest correction (gyro mode)</option>' +
+    '<option value="panning">Panning (Dec 4 recording)</option><option value="hybrid">No Mouse hybrid (gyro swing → x, strokes → y)</option>';
   selM.id = 'motionModel';
   selM.value = P().motionModel;
-  selM.addEventListener('change', () => { P().motionModel = selM.value as MotionModel; session.pipe.stroke.reset(); });
+  selM.addEventListener('change', () => {
+    motionModelChoice = selM.value as MotionModel;
+    syncMotionModel();
+    savePref('motionModel', motionModelChoice);
+    session.pipe.stroke.reset();
+  });
   labM.append(document.createTextNode('Motion model'), selM);
   addInfo(labM, 'motionModel');
   const lab2 = document.createElement('label');
@@ -775,6 +785,7 @@ function startReplay(): void {
   stopTest(false);
   if (document.pointerLockElement === desk) document.exitPointerLock();
   source = 'replay';
+  syncMotionModel();
   syncClickSource();
   applyAccelCal(false);
   P().sampleRateHz = replay.data.rateHz;
@@ -818,6 +829,7 @@ function exitReplay(): void {
   if (source !== 'replay') return;
   if (replay) replay.playing = false;
   source = 'sim';
+  syncMotionModel();
   syncClickSource();
   applyAccelCal(false);
   P().sampleRateHz = 1000;
@@ -842,6 +854,7 @@ const COMPARE_MODES: [FusionMode, MotionModel, string][] = [
   ['madgwick', 'stroke', 'Madgwick (gyro + accel) · stroke tracker'], ['madgwick', 'integrate', 'Madgwick (gyro + accel) · plain integration'],
   ['madgwick', 'segment', 'Madgwick (gyro + accel) · rest-to-rest correction'],
   ['accel-kalman', 'panning', 'Panning (Dec 4 recording)'],
+  ['accel-kalman', 'hybrid', 'No Mouse hybrid (gyro swing → x, strokes → y)'],
 ];
 function cursorBehaviour(d: ReplayData, cfg: PipelineConfig) {
   const pipe = new Pipeline(cfg);
@@ -920,6 +933,7 @@ async function startLive(kind: 'serial' | 'ble', port?: WebSerialPort): Promise<
   exitReplay();
   if (document.pointerLockElement === desk) document.exitPointerLock();
   source = 'live';
+  syncMotionModel();
   syncClickSource();
   applyAccelCal(true);
   live = { tracker: new TapTracker(), dts: [], prevT: null, rateHz: 0, n: 0, lastT: 0 };
@@ -973,6 +987,7 @@ function leaveLive(): void {
   if (source !== 'live') return;
   accelCal = null; accelWinN = 0;
   source = 'sim';
+  syncMotionModel();
   syncClickSource();
   live = null;
   applyAccelCal(false);

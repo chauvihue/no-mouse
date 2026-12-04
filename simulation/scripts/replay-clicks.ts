@@ -38,11 +38,11 @@ import { ClickDetector } from '../../algorithms/clicks/detector.ts';
 import type { ClickEvent, ClickProfile, ImuReading, Side } from '../../algorithms/clicks/detector.ts';
 import { ClickEngine, createClickDetector, isFirstModel } from '../../algorithms/clicks/engine.ts';
 import type { AnyClickModel } from '../../algorithms/clicks/engine.ts';
-import { CLICK_MODELS } from '../../algorithms/clicks/models/index.ts';
+import { CLICK_MODELS, DEFAULT_CLICK_MODEL_ID, clickModelById } from '../../algorithms/clicks/models/index.ts';
 import type { ClickModel } from '../../algorithms/clicks/detector.ts';
 import { buildProfile, parseProfile } from '../../algorithms/clicks/teach.ts';
 import { Pipeline } from '../../algorithms/pipeline.ts';
-import { APP_PIPELINE_CONFIG } from '../../algorithms/config.ts';
+import { APP_PIPELINE_CONFIG, LIVE_CURSOR_CONFIG } from '../../algorithms/config.ts';
 
 const DATA = fileURLToPath(new URL('../../data/', import.meta.url));
 const RATE_PROBE_N = 16; // same as main.ts
@@ -117,21 +117,32 @@ function direct(model: AnyClickModel, samples: ImuReading[], sensitivity = 1, pr
 }
 
 /** The recording through the whole mouse pipeline (APP config, model source): its clicks, in the detector's event shape, and the cursor path. */
-function viaPipeline(model: AnyClickModel, samples: ImuReading[], profile: ClickProfile | null = null, clicksOn = true): { events: ClickEvent[]; calibEnd: number; frozenN: number; clickN: number; pathPx: number } {
-  const p = new Pipeline({ ...APP_PIPELINE_CONFIG, sampleRateHz: 1000, enableTaps: clicksOn, screenW: 1e6, screenH: 1e6 });
+function viaPipeline(model: AnyClickModel | undefined, samples: ImuReading[], profile: ClickProfile | null = null,
+  clicksOn = true, preset = APP_PIPELINE_CONFIG): {
+    events: ClickEvent[]; calibEnd: number; frozenN: number; clickN: number; pathPx: number; frozenDriftPx: number;
+  } {
+  const p = new Pipeline({ ...preset, sampleRateHz: 1000, enableTaps: clicksOn, screenW: 1e6, screenH: 1e6 });
   p.reset(5e5, 5e5);
-  p.setClickModel(model, profile);
+  if (model !== undefined) p.setClickModel(model, profile);
   let pathPx = 0, px = NaN, py = NaN;
   const events: ClickEvent[] = [];
-  let calibEnd = 0, frozenN = 0;
+  let calibEnd = 0, frozenN = 0, frozenDriftPx = 0;
   for (const s of samples) {
     const o = p.step(s);
     if (o.phase === 'calibrating') calibEnd = s.t;
     if (o.frozen) frozenN++;
-    if (o.phase === 'running') { if (!Number.isNaN(px)) pathPx += Math.hypot(o.cursor[0] - px, o.cursor[1] - py); px = o.cursor[0]; py = o.cursor[1]; }
+    if (o.phase === 'running') {
+      if (!Number.isNaN(px)) {
+        const stepPx = Math.hypot(o.cursor[0] - px, o.cursor[1] - py);
+        pathPx += stepPx;
+        // The classified sample can roll back to the pre-tap position. During the hold it must stay there.
+        if (o.frozen && !o.tap) frozenDriftPx = Math.max(frozenDriftPx, stepPx);
+      }
+      px = o.cursor[0]; py = o.cursor[1];
+    }
     if (o.tap) events.push({ t: o.tap.tTrigger, side: o.tap.finger === 'index' ? 'L' : 'R', prob: o.tap.confidence, peakG: o.tap.peakG, tapScore: NaN, accepted: true, features: {} });
   }
-  return { events, calibEnd, frozenN, clickN: events.length, pathPx };
+  return { events, calibEnd, frozenN, clickN: events.length, pathPx, frozenDriftPx };
 }
 
 interface Win { t0: number; t1: number; label: Side }
@@ -387,6 +398,22 @@ for (const info of CLICK_MODELS) {
     console.log(`  ${tag} ${viaPipe ? 'numbers, whole mouse pipeline' : 'numbers'}  ${rows.join('  |  ')}`);
     }
   }
+}
+
+// The live preset runs Ash's hybrid tracker and the default click model in one pipeline.
+{
+  const samples = load('clicks3_take07_2026-12-03_20-20-39.csv').samples;
+  const result = viaPipeline(undefined, samples, null, true, LIVE_CURSOR_CONFIG);
+  const clickModel = clickModelById(DEFAULT_CLICK_MODEL_ID);
+  const expected = direct(clickModel.model, samples).filter(e => e.t + 0.15 > result.calibEnd + 0.001);
+  const sameEvents = result.events.length === expected.length && result.events.every((e, i) =>
+    e.side === expected[i].side && Math.abs(e.t - expected[i].t) < 1e-6);
+  const panning = viaPipeline(undefined, pan[0].samples, null, true, LIVE_CURSOR_CONFIG);
+  check('Live hybrid moves and reports both click buttons', LIVE_CURSOR_CONFIG.motionModel === 'hybrid' && sameEvents &&
+    result.events.some(e => e.side === 'L') && result.events.some(e => e.side === 'R') && panning.pathPx > 0,
+    `${result.clickN} ${clickModel.id} clicks match the detector, ${panning.pathPx.toFixed(0)} px of cursor motion on the panning take`);
+  check('Live hybrid keeps the cursor still during the click freeze', result.frozenN > 0 && result.frozenDriftPx === 0,
+    `${result.frozenN} held samples, ${result.frozenDriftPx.toFixed(2)} px of cursor drift`);
 }
 
 console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed');

@@ -14,6 +14,7 @@
     "bench:moves": "node scripts/bench-moves.ts",
     "bench:pan": "node scripts/bench-pan.ts",
     "train:panning": "node scripts/train-panning.ts",
+    "bench:hybrid": "node scripts/bench-hybrid.ts",
     "analyze:clicks": "node scripts/analyze-clicks.ts",
     "train:clicks": "node scripts/train-clicks.ts",
     "replay:clicks": "node scripts/replay-clicks.ts"
