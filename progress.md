@@ -31,6 +31,18 @@ Nine milestones in about two weeks took the project from an empty sketch to a li
 | ≈ Nov 19 | OLED live readings | IMU values on the SSD1306 (later removed: its I2C traffic corrupted the 1 kHz reads). |
 | ≈ Nov 19 | PlatformIO + board | `imu_testing` made a PlatformIO project; ESP32 found on the CH340 port. |
 
+### Hue: left and right clicks
+
+Index-finger tap = left click, pinky tap = right click, read from the same wrist IMU. Five milestones from Nov 27 to Dec 4, newest first. Branch `hue-left-right-click`.
+
+| Date | Milestone | Result |
+| --- | --- | --- |
+| Dec 4 | Across-tap tilt + wrist roll model (`across-roll`, now the default) | The tap test only checks whether the hand turned during the tap itself, so harder taps or a firmer strap are no longer refused. After Teach, the model also uses which way the wrist rolls (index and pinky roll it opposite ways). Tested on recordings it was not trained on, across all 7 click recordings: 297/322 taps detected (92.2%), finger right 75.8% without Teach and 87.8% with Teach (5+5 taps). With all strap recordings held out: 66% detected, finger right 82.8% with Teach. Still open: 88 false events in 182 no-tap windows (palm, thumb and other-finger taps are the worst), and taps 0.3 s after a motion. |
+| Dec 2–3 | Clicks v3 recordings with strap v1 | 3 takes of 5 min (`clicks3_take05`–`07`): taps 1.2 s after a slide, lift, rotate or palm tap, with 0.3, 1 or 3 s waits, plus taps while moving, soft/firm and light-pinky taps, and no-tap motions. First recordings with the sensor on a strap, so the model can be tested on a setup it has never seen. |
+| Nov 29 | Mouse clicks from the chosen model | The mouse clicks with the model picked in the Click tester (Original, Tilt check, Tilt + typical tap). An accepted click puts the cursor back where it was just before the tap, so clicking doesn't nudge it. Panning with clicks on: 0.85 false clicks/min. |
+| Nov 28 | Typical-tap finger decision | Index vs pinky judged against the session's typical tap, which fixes the day-to-day shift in tapping strength: finger right 91% → 96% offline. Wrist-tilt features in the tap test cut false events from palm taps to 0. |
+| Nov 27 | Click detection rebuilt + Click tester | Live Click tester in the app (pads, live strip, sensitivity, quiz mode). New detector: noise floor, tap-vs-motion test, index/pinky decision. Guided recordings with labelled non-clicks (clicks v2). |
+
 ## Hardware and firmware
 
 The firmware (`imu_testing/imu_testing.ino`) does one job: stream every MPU-6050 sample, 1,000 a second, as a text line over USB and as binary packets over Bluetooth LE, both at once. All processing happens on the computer, in the Simulation app.
