@@ -9,17 +9,23 @@
 //   tap gate                the threshold is moved so that the user's softest tap passes with a margin
 //                           and the strongest non-tap seen while teaching is refused, within +/-GATE_MAX
 //   amplitude floor         0.6 x the softest tap, so a light pinky is not lost below the default floor
+//   wrist roll (kick)       models with side.kickWeight only, with at least KICK_MIN_TAPS of each finger: a linear
+//                           discriminant on the gyro kick (detector.ts KICK_FEATURES) of the taught taps, with its
+//                           covariance shrunk KICK_SHRINK of the way to a sphere because 10 taps are few. Which way the
+//                           wrist rolls for each finger depends on how the board sits, so it is not in the trained model.
 //
 // DOM-free: the click tester collects the events (the detector with rejectedEvents on), this builds the profile.
 
-import { AMP_MIN_G } from './detector.ts';
-import type { ClickEvent, ClickModel, ClickProfile, Side } from './detector.ts';
+import { AMP_MIN_G, KICK_FEATURES, solve } from './detector.ts';
+import type { ClickEvent, ClickModel, ClickProfile, KickTerm, Side } from './detector.ts';
 
 export const PRIOR_N = 2;       // weight of the trained class centre, in taps
 export const GATE_MAX = 3;      // largest change of the tap threshold, in score units
 export const MIN_AMP_G = 0.03;  // never lower the amplitude floor below this
 const MARGIN_TAP = 0.5;         // the softest taught tap must score this far above the threshold
 const MARGIN_NEG = 0.25;        // the strongest non-tap must score this far below it
+export const KICK_MIN_TAPS = 3; // taught taps of each finger needed before the wrist-roll term is learned
+export const KICK_SHRINK = 0.3; // share of the kick covariance replaced by its average variance (a sphere)
 
 export interface TeachInput {
   taps: { side: Side; ev: ClickEvent }[];
@@ -33,10 +39,36 @@ export interface TeachSummary {
   gateShift: number;
   ampMinG: number;
   overlap: boolean;       // some non-tap scored as high as the softest tap
+  kick?: boolean;         // the wrist-roll term was learned (absent in summaries saved before it existed)
 }
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
 const mean = (v: number[]): number => v.reduce((s, x) => s + x, 0) / v.length;
+
+/** Shrunk linear discriminant on the gyro kick: log-odds for L = w . kick + b (equal priors). Null if it cannot be fitted. */
+export function fitKick(taps: { side: Side; ev: ClickEvent }[]): KickTerm | null {
+  const k = KICK_FEATURES.length;
+  const vec = (e: ClickEvent): number[] => KICK_FEATURES.map((f) => e.features[f]);
+  const L = taps.filter((t) => t.side === 'L').map((t) => vec(t.ev)), R = taps.filter((t) => t.side === 'R').map((t) => vec(t.ev));
+  if (L.length < KICK_MIN_TAPS || R.length < KICK_MIN_TAPS) return null;
+  if (![...L, ...R].every((x) => x.every(Number.isFinite))) return null;
+  const centre = (xs: number[][]): number[] => Array.from({ length: k }, (_, q) => mean(xs.map((x) => x[q])));
+  const muL = centre(L), muR = centre(R);
+  const S = new Array<number>(k * k).fill(0);
+  for (const [xs, mu] of [[L, muL], [R, muR]] as const) {
+    for (const x of xs) for (let a = 0; a < k; a++) for (let b = 0; b < k; b++) S[a * k + b] += (x[a] - mu[a]) * (x[b] - mu[b]);
+  }
+  const dof = L.length + R.length - 2;
+  let tr = 0;
+  for (let a = 0; a < k; a++) tr += S[a * k + a] / dof;
+  if (!(tr > 0)) return null;
+  for (let a = 0; a < k; a++) for (let b = 0; b < k; b++) {
+    S[a * k + b] = (1 - KICK_SHRINK) * (S[a * k + b] / dof) + (a === b ? (KICK_SHRINK * tr) / k : 0);
+  }
+  const w = solve(S, k, muL.map((v, q) => v - muR[q]));
+  const b = -w.reduce((s, wq, q) => s + wq * 0.5 * (muL[q] + muR[q]), 0);
+  return w.every(Number.isFinite) && Number.isFinite(b) ? { w, b } : null;
+}
 
 export function buildProfile(model: ClickModel, input: TeachInput): { profile: ClickProfile; summary: TeachSummary } {
   const feats = model.side.features;
@@ -77,6 +109,8 @@ export function buildProfile(model: ClickModel, input: TeachInput): { profile: C
   };
   const profile: ClickProfile = { muL, muR, gateShift: theta - theta0, ampMinG };
   if (ref) profile.ref = ref;
+  const kick = model.side.kickWeight ? fitKick(input.taps) : null;
+  if (kick) profile.kick = kick;
   return {
     profile,
     summary: {
@@ -84,7 +118,7 @@ export function buildProfile(model: ClickModel, input: TeachInput): { profile: C
       nR: input.taps.filter((t) => t.side === 'R').length,
       nNeg: input.negatives.length,
       peakL: peakOf('L'), peakR: peakOf('R'),
-      gateShift: profile.gateShift!, ampMinG, overlap,
+      gateShift: profile.gateShift!, ampMinG, overlap, kick: !!kick,
     },
   };
 }
@@ -104,5 +138,14 @@ export function parseProfile(raw: unknown, model: ClickModel): ClickProfile | nu
   // only its gate shift and amplitude floor are kept (the model's own centres and ref are used)
   if (r.ref === undefined) return { gateShift: r.gateShift, ampMinG: r.ampMinG };
   if (!vecOk(r.ref)) return null;
-  return { muL: r.muL, muR: r.muR, ref: r.ref, gateShift: r.gateShift, ampMinG: r.ampMinG };
+  const out: ClickProfile = { muL: r.muL, muR: r.muR, ref: r.ref, gateShift: r.gateShift, ampMinG: r.ampMinG };
+  // the wrist-roll term: only kept for a model that uses it; a malformed one refuses the whole profile
+  if (r.kick !== undefined) {
+    const kk = r.kick as Record<string, unknown> | null;
+    const ok = !!kk && typeof kk === 'object' && Array.isArray(kk.w) && kk.w.length === KICK_FEATURES.length
+      && kk.w.every((x) => typeof x === 'number' && Number.isFinite(x)) && typeof kk.b === 'number' && Number.isFinite(kk.b);
+    if (!ok) return null;
+    if (model.side.kickWeight) out.kick = { w: kk!.w as number[], b: kk!.b as number };
+  }
+  return out;
 }

@@ -384,7 +384,7 @@ export class ClickTester {
       ? (() => {
         const s = st.summary;
         const g = (v: number | null) => (v === null ? '—' : `${v.toFixed(2)} g`);
-        return `Personal setting taught ${st.taught.slice(0, 16).replace('T', ' ')} UTC: index ${g(s.peakL)} (${s.nL} taps), pinky ${g(s.peakR)} (${s.nR} taps), ${s.nNeg} non-tap events seen, tap test ${s.gateShift >= 0 ? '+' : ''}${s.gateShift.toFixed(1)}, amplitude floor ${s.ampMinG.toFixed(3)} g${s.overlap ? ' — some non-taps looked like your softest tap, so those may still count' : ''}.`;
+        return `Personal setting taught ${st.taught.slice(0, 16).replace('T', ' ')} UTC: index ${g(s.peakL)} (${s.nL} taps), pinky ${g(s.peakR)} (${s.nR} taps), ${s.nNeg} non-tap events seen, tap test ${s.gateShift >= 0 ? '+' : ''}${s.gateShift.toFixed(1)}, amplitude floor ${s.ampMinG.toFixed(3)} g${s.kick ? ', wrist roll learned' : ''}${s.overlap ? ' — some non-taps looked like your softest tap, so those may still count' : ''}.`;
       })()
       : 'Using the trained default. Teach… adapts it to you in about 40 s.';
     if (note) text = `${note} ${text}`;

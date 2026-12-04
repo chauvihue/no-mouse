@@ -20,11 +20,15 @@
 //   threshold, lowered by sensitivity. Quiet before, short ring, quiet again 100-150 ms later = tap.
 //   The gate also sees tilt: the angle between the mean raw accel 1 s..0.5 s before the peak and the mean 300..50 ms
 //   before (gAngPre) or 50..150 ms after (gAngPost). A tap leaves the hand's orientation alone; a lift, a palm
-//   press or a rotation turns it.
+//   press or a rotation turns it. gAngAcross only compares 300..50 ms before with 50..150 ms after, so a hand that
+//   settled a moment ago, or a strap that shifts as the finger lifts before the tap, does not count against the tap.
 // Stage 3, which finger: an LDA model (SideModel) on the tap's peak amplitude and its spectral share (lpk, lfshare),
 //   each taken relative to the session's typical tap (the median over both fingers): x = feature - ref.
 //   ref comes from the Teach profile, else from the model (training average). Neither uses the sensitivity.
 //   A personal profile (teach.ts) moves ref, the class centres and the gate.
+//   Wrist roll: a model with side.kickWeight also adds kickWeight x a taught linear term on the gyro kick (the angle
+//   the wrist turns in the 5 ms before to 30 ms after the peak, per axis). Index and pinky roll the wrist opposite
+//   ways, but which axis and sign depend on how the board sits, so this term is only learned by Teach (profile.kick).
 
 import { CLICK_MODEL } from './model.ts';
 
@@ -47,6 +51,7 @@ export interface SideModel {
   muR: number[];
   cov: number[];        // k x k, row-major, pooled within-class covariance
   ref?: number[];       // fallback typical tap (median over both fingers), used without a Teach profile; none = 0
+  kickWeight?: number;  // weight of the taught wrist-roll term (profile.kick); absent or 0 = not used
 }
 
 export interface ClickModel {
@@ -60,9 +65,21 @@ export interface ClickProfile {
   muL?: number[];       // index class centre, in SideModel feature order (relative features)
   muR?: number[];       // pinky class centre
   ref?: number[];       // this session's typical tap (median of the taught taps), in SideModel feature order
+  kick?: KickTerm;      // taught wrist-roll term, used only by a model with side.kickWeight
   gateShift?: number;   // added to the tap model's threshold
   ampMinG?: number;     // replaces AMP_MIN_G
 }
+
+/** Log-odds for index (L) from the gyro kick: w . (kickX, kickY, kickZ) + b, learned by Teach. */
+export interface KickTerm {
+  w: number[];          // 3 weights, per degree of kick
+  b: number;
+}
+
+/** Features of the wrist-roll term, in KickTerm.w order. */
+export const KICK_FEATURES = ['kickX', 'kickY', 'kickZ'] as const;
+/** The taught wrist-roll term is clamped to this many log-odds before it is weighted, so one odd tap cannot dominate. */
+export const KICK_CLAMP = 6;
 
 /** One IMU reading: t in seconds, accel in g, gyro in deg/s (the same shape as the pipeline's ImuSample). */
 export interface ImuReading {
@@ -109,6 +126,10 @@ export const FEATURE_NAMES = [
   'lpostg',     // ln(1 + gyro rms 30-100 ms after, deg/s)
   'gAngPre',    // ln(1 + angle in degrees, mean raw accel 1000-500 ms before vs 300-50 ms before): tilt before the tap
   'gAngPost',   // ln(1 + angle in degrees, mean raw accel 1000-500 ms before vs 50-150 ms after): tilt left behind
+  'gAngAcross', // ln(1 + angle in degrees, mean raw accel 300-50 ms before vs 50-150 ms after): tilt across the tap only
+  'kickX',      // wrist roll: angle turned about x from 5 ms before to 30 ms after the peak (2 Hz high-passed gyro), deg
+  'kickY',      //   same about y
+  'kickZ',      //   same about z
 ] as const;
 
 export const DECISION_DELAY_S = 0.15;
@@ -125,7 +146,8 @@ const MAX_HALF_SEARCH_S = 0.2;
 // ring buffer slots
 const TIME = 0, AX = 1, AY = 2, AZ = 3, GX = 4, GY = 5, GZ = 6, A20 = 7, A5 = 8, ALF = 9, GM = 10, G20 = 11;
 const RAW = 12;   // 12..14: raw ax, ay, az (not filtered), for the tilt features
-const SLOTS = 15;
+const G2 = 15;    // 15..17: 2 Hz high-passed gyro per axis, for the wrist-roll kick
+const SLOTS = 18;
 
 type FilterKind = 'hp' | 'lp';
 
@@ -172,13 +194,25 @@ class Biquad {
 const bank = (n: number, kind: FilterKind, fc: number, fs: number): Biquad[] =>
   Array.from({ length: n }, () => new Biquad(kind, fc, fs));
 
-/** P(L) from the side model at feature vector x (feature order of model.features). */
-export function sideProbL(model: SideModel, x: number[], muL = model.muL, muR = model.muR): number {
+/** Log-odds for L from the side model at feature vector x (feature order of model.features). */
+export function sideLogOddsL(model: SideModel, x: number[], muL = model.muL, muR = model.muR): number {
   const k = model.features.length;
   const w = solve(model.cov, k, muL.map((v, q) => v - muR[q]));
   let a = 0;
   for (let q = 0; q < k; q++) a += w[q] * (x[q] - 0.5 * (muL[q] + muR[q]));
-  return 1 / (1 + Math.exp(-a));
+  return a;
+}
+
+/** P(L) from the side model at feature vector x (feature order of model.features). */
+export function sideProbL(model: SideModel, x: number[], muL = model.muL, muR = model.muR): number {
+  return 1 / (1 + Math.exp(-sideLogOddsL(model, x, muL, muR)));
+}
+
+/** The taught wrist-roll log-odds for L at a tap's features, clamped to +/-KICK_CLAMP. */
+export function kickLogOddsL(kick: KickTerm, f: Record<string, number>): number {
+  let a = kick.b;
+  for (let q = 0; q < KICK_FEATURES.length; q++) a += kick.w[q] * f[KICK_FEATURES[q]];
+  return Math.max(-KICK_CLAMP, Math.min(KICK_CLAMP, a));
 }
 
 /** Solves C w = d for a small symmetric positive-definite C (Gaussian elimination with pivoting). */
@@ -328,6 +362,7 @@ export class ClickDetector {
       const vg20 = this.hp20g[k].process(g[k]);
       R[AX + k][m] = v20;
       R[GX + k][m] = vg20;
+      R[G2 + k][m] = vg2;
       s20 += v20 * v20; s5 += v5 * v5; sLF += vLF * vLF; sGm += vg2 * vg2; sG20 += vg20 * vg20;
     }
     R[RAW][m] = s.ax; R[RAW + 1][m] = s.ay; R[RAW + 2][m] = s.az;
@@ -446,6 +481,10 @@ export class ClickDetector {
     const postG2 = this.rms(GM, p + ms(30), p + ms(100));
     const g20 = this.maxIn(G20, p - ms(20), p + ms(20));
     const early = this.meanRaw(p - ms(1000), p - ms(500));
+    const before = this.meanRaw(p - ms(300), p - ms(50));
+    const after = this.meanRaw(p + ms(50), p + ms(150));
+    const kick = [0, 0, 0];
+    for (let j = p - ms(5); j <= p + ms(30); j++) for (let k = 0; k < 3; k++) kick[k] += this.ring[G2 + k][j & this.mask];
     const ln = Math.log;
     return {
       lpk: ln(pk),
@@ -464,8 +503,12 @@ export class ClickDetector {
       prelf: ln(preLF / pk + 0.01),
       lpreg: ln(1 + preG),
       lpostg: ln(1 + postG2),
-      gAngPre: this.lnAngle(early, this.meanRaw(p - ms(300), p - ms(50))),
-      gAngPost: this.lnAngle(early, this.meanRaw(p + ms(50), p + ms(150))),
+      gAngPre: this.lnAngle(early, before),
+      gAngPost: this.lnAngle(early, after),
+      gAngAcross: this.lnAngle(before, after),
+      kickX: kick[0] / this.fs,
+      kickY: kick[1] / this.fs,
+      kickZ: kick[2] / this.fs,
     };
   }
 
@@ -482,7 +525,9 @@ export class ClickDetector {
     const sm = model.side;
     const ref = this.profile?.ref ?? sm.ref;
     const x = sm.features.map((name, q) => f[name] - (ref ? ref[q] : 0));
-    const pL = sideProbL(sm, x, this.profile?.muL ?? sm.muL, this.profile?.muR ?? sm.muR);
+    let a = sideLogOddsL(sm, x, this.profile?.muL ?? sm.muL, this.profile?.muR ?? sm.muR);
+    if (sm.kickWeight && this.profile?.kick) a += sm.kickWeight * kickLogOddsL(this.profile.kick, f);
+    const pL = 1 / (1 + Math.exp(-a));
     return pL >= 0.5 ? { side: 'L', prob: pL } : { side: 'R', prob: 1 - pL };
   }
 }

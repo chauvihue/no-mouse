@@ -12,6 +12,8 @@
 //       --out=<file>             write there instead of models/<name>.ts
 //       --side=relative|absolute side decision relative to the session's typical tap (default) or absolute
 //       --side-features=a,b      side features (default lpk,lfshare);  --tap=a,b,...  gate features
+//       --kick=<w>               relative side only: the model also adds w x the wrist-roll term that Teach learns
+//                                (detector.ts KICK_FEATURES, teach.ts fitKick); default 0 = no wrist roll
 // The "Original" model (models/original.ts) is the 27 Nov model and is not regenerated.
 //
 // Recordings (told apart by file name):
@@ -19,7 +21,9 @@
 //   clicks2_*.csv   guided "clicks v2": labelled firm and soft taps (section "soft...") plus labelled
 //                   non-click motions (guide_step "neg": lift, slide, rotate, palm, thumb) and rests.
 //   clicks3_*.csv   guided "clicks v3" (real-use clicks): taps after a motion stops (section settle-<motion>-<wait s>),
-//                   while moving, soft/firm, light-pinky; negatives = guide_step "neg" (pan, move-stop). Gets a
+//                   while moving, soft/firm, light-pinky; negatives = guide_step "neg" (pan, move-stop) and the
+//                   motion before each settle tap with the hold after it (steps move + still, named v3-<motion>:
+//                   v3-slide, v3-lift, v3-rotate, v3-palm), up to 60 ms before the tap prompt. Gets a
 //                   per-context detection table (motion x wait, while-moving, soft/firm, light-pinky).
 //   panning_*.csv   hand sliding on the desk with no clicks: all of it is negative.
 //
@@ -33,9 +37,20 @@
 // Then: tap gate = logistic regression tap vs negative (TAP_FEATURES, incl. the tilt features), threshold at
 // the TAP_QUANTILE of the training taps' scores; side = linear discriminant on (lpk, lfshare), with --side=relative
 // taken relative to each recording's typical tap (the median over its firm taps, both fingers; the
-// average of those medians is stored as the model's fallback typical tap `ref`), with --side=absolute as they are. Evaluation is leave-one-group-
-// out: each clicks recording is a group, panning recordings are spread over the groups; the models are
-// fitted on the other groups and the real gated detector is run on the held-out one.
+// average of those medians is stored as the model's fallback typical tap `ref`), with --side=absolute as they are.
+//
+// Evaluation, always on whole recordings the model was not fitted on (a recording shares its day, strap position and
+// tapping strength, so splitting one into halves would test on near-copies of the training taps):
+//   leave-one-recording-out   each clicks recording is a group, panning recordings are spread over the groups; the
+//                             models are fitted on the other groups and the real gated detector is run on the held-out one
+//   leave-one-setup-out       every recording of one setup is held out at once: a strap or mounting the model has never
+//                             seen. The setup is "strap v<N>" when the header's "# notes:" line names one, else "no strap noted"
+//   Teach 5+5 (finger)        also run with a simulated Teach: the first 5 normal (not soft) index and pinky taps of the
+//                             held-out recording, heard as the click tester hears them (sensitivity 2, floor 0.03 g,
+//                             refused candidates too), give a profile (teach.ts buildProfile); those 10 windows are left out
+//                             of the score. Only its finger part is kept (typical tap, centres, wrist roll): the gate shift
+//                             and amplitude floor are dropped, because the recordings have no Teach still- and moving-hand
+//                             step to keep the gate from loosening, so detection and false events stay those of the model.
 
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
@@ -44,7 +59,9 @@ import { createClickDetector } from '../../algorithms/clicks/engine.ts';
 import type { AnyClickModel } from '../../algorithms/clicks/engine.ts';
 import { clickModelById, CLICK_MODELS } from '../../algorithms/clicks/models/index.ts';
 import { ClickDetector } from '../../algorithms/clicks/detector.ts';
-import type { ClickEvent, ClickModel, ImuReading, Side } from '../../algorithms/clicks/detector.ts';
+import type { ClickEvent, ClickModel, ClickProfile, ImuReading, Side } from '../../algorithms/clicks/detector.ts';
+import { isFirstModel } from '../../algorithms/clicks/engine.ts';
+import { buildProfile } from '../../algorithms/clicks/teach.ts';
 
 const DATA_DIR = fileURLToPath(new URL('../../data/', import.meta.url));
 const args = process.argv.slice(2);
@@ -69,12 +86,16 @@ const SKIP_NEG = new Set(skipArg ? skipArg.slice(11).split(',') : []);   // v2 n
 const SIDE_FEATURES = sideArg ? sideArg.slice(16).split(',') : ['lpk', 'lfshare'];
 const qArg = args.find((a) => a.startsWith('--q='));
 const TAP_QUANTILE = qArg ? Number(qArg.slice(4)) : 0.06;   // share of the training taps the gate may refuse
+const KICK = Number(argVal('kick') ?? 0);    // weight of the taught wrist-roll term (0 = none)
+if (!(KICK >= 0)) throw new Error('--kick must be a number >= 0');
+if (KICK > 0 && !RELATIVE) throw new Error('--kick needs --side=relative (a Teach profile with a typical tap)');
+const TEACH_N = 5;           // taps of each finger in the simulated Teach, as in the click tester
 const NEG_WEIGHT_CAP = 10;   // positive-class weight in the logistic fit is min(this, #neg / #pos)
 
 // ---------- recordings ----------
 type Kind = 'clicks' | 'clicks2' | 'clicks3' | 'panning';
-interface Win { t0: number; t1: number; label: Side | ''; section: string; ord: number }
-interface Rec { name: string; kind: Kind; fs: number; samples: ImuReading[]; clicks: Win[]; negs: Win[]; minutes: number }
+interface Win { t0: number; t1: number; label: Side | ''; section: string }
+interface Rec { name: string; kind: Kind; setup: string; fs: number; samples: ImuReading[]; clicks: Win[]; negs: Win[]; minutes: number }
 
 function kindOf(path: string): Kind {
   const b = basename(path);
@@ -122,21 +143,21 @@ function loadRec(path: string): Rec {
   dts.sort((a, b) => a - b);
   const fs = 1 / dts[Math.floor(dts.length / 2)];
 
-  // a window = a run of rows of the wanted step with the same section and move index
-  const runs = (wanted: (i: number) => boolean, label: (i: number) => string, tail: number): Win[] => {
+  // a window = a run of rows of the wanted step with the same section (and, with byMove, the same move index)
+  const runs = (wanted: (i: number) => boolean, label: (i: number) => string, tail: number, byMove = true): Win[] => {
     const out: Win[] = [];
     let open: { i0: number; i1: number } | null = null;
     const close = (): void => {
       if (!open) return;
       out.push({
         t0: samples[open.i0].t - 0.05, t1: samples[open.i1 - 1].t + tail,
-        label: label(open.i0) as Side | '', section: SEC[open.i0], ord: -1,
+        label: label(open.i0) as Side | '', section: SEC[open.i0],
       });
       open = null;
     };
     for (let i = 0; i < N; i++) {
       if (!wanted(i)) { close(); continue; }
-      const same = open && MOVE[i] === MOVE[i - 1] && SEC[i] === SEC[i - 1] && wanted(i - 1);
+      const same = open && (!byMove || MOVE[i] === MOVE[i - 1]) && SEC[i] === SEC[i - 1] && wanted(i - 1);
       if (same) open!.i1 = i + 1; else { close(); open = { i0: i, i1: i + 1 }; }
     }
     close();
@@ -147,28 +168,39 @@ function loadRec(path: string): Rec {
   const negs = kind === 'clicks2' || kind === 'clicks3'
     ? runs((i) => STEP[i] === 'neg' || (kind === 'clicks2' && STEP[i] === 'still' && SEC[i] === 'rest'), () => '', 1.0)
     : [];
-  [...clicks, ...negs].sort((a, b) => a.t0 - b.t0).forEach((w, k) => { w.ord = k; });   // window order, for the even/odd split
-  return { name: basename(path).replace(/\.csv$/, ''), kind, fs, samples, clicks, negs, minutes: N / fs / 60 };
+  // v3: the motion before each settle tap and the hold after it (the move step has a move index, the still step
+  // none, so they are joined by section). The window ends 60 ms before the tap prompt; the click window starts 50 ms before it.
+  if (kind === 'clicks3') {
+    const settle = (i: number): boolean => (STEP[i] === 'move' || STEP[i] === 'still') && SEC[i].startsWith('settle-');
+    for (const w of runs(settle, () => '', -0.06, false)) negs.push({ ...w, section: `v3-${settleMotion(w.section)}` });
+  }
+  const notes = lines.slice(0, hdrAt).find((l) => l.startsWith('# notes:'))?.slice(8).trim() ?? '';
+  const strap = /strap\s*v(\d+)/i.exec(notes);
+  const setup = strap ? `strap v${strap[1]}` : 'no strap noted';
+  return { name: basename(path).replace(/\.csv$/, ''), kind, setup, fs, samples, clicks, negs, minutes: N / fs / 60 };
 }
+
+/** settle-slide-left-0.3 -> slide, settle-lift-1 -> lift */
+const settleMotion = (sec: string): string => (/^settle-(.+)-[0-9.]+$/.exec(sec)?.[1] ?? sec).replace(/-(left|right)$/, '');
 
 // soft = soft taps of v2/v3 and the light pinky taps of v3 (kept out of the typical-tap median)
 const isSoftSection = (sec: string): boolean => sec.startsWith('soft') || sec === 'light-pinky';
 
 // ---------- candidates ----------
 type Cls = 'tap' | 'extra' | 'neg' | 'unl';
-interface Cand { rec: number; ev: ClickEvent; cls: Cls; label: Side | ''; soft: boolean; section: string; ord: number }
+interface Cand { rec: number; ev: ClickEvent; cls: Cls; label: Side | ''; soft: boolean; section: string }
 
 function candidatesOf(rec: Rec, recIdx: number): Cand[] {
   const det = new ClickDetector({ sampleRateHz: rec.fs, model: null });
   const evs: ClickEvent[] = [];
   for (const s of rec.samples) { const e = det.step(s); if (e) evs.push(e); }
-  const out: Cand[] = evs.map((ev) => ({ rec: recIdx, ev, cls: rec.kind === 'panning' ? 'neg' : 'unl', label: '', soft: false, section: '', ord: -1 }));
-  for (const w of rec.negs) for (const c of out) if (c.ev.t >= w.t0 && c.ev.t <= w.t1) { c.cls = 'neg'; c.section = w.section; c.ord = w.ord; }
+  const out: Cand[] = evs.map((ev) => ({ rec: recIdx, ev, cls: rec.kind === 'panning' ? 'neg' : 'unl', label: '', soft: false, section: '' }));
+  for (const w of rec.negs) for (const c of out) if (c.ev.t >= w.t0 && c.ev.t <= w.t1) { c.cls = 'neg'; c.section = w.section; }
   for (const w of rec.clicks) {
     const inWin = out.filter((c) => c.ev.t >= w.t0 && c.ev.t <= w.t1);
     let best: Cand | null = null;
     for (const c of inWin) { c.cls = 'extra'; if (!best || c.ev.peakG > best.ev.peakG) best = c; }
-    if (best) { best.cls = 'tap'; best.label = w.label; best.soft = isSoftSection(w.section); best.section = w.section; best.ord = w.ord; }
+    if (best) { best.cls = 'tap'; best.label = w.label; best.soft = isSoftSection(w.section); best.section = w.section; }
   }
   return out;
 }
@@ -243,7 +275,8 @@ function fitSide(taps: Cand[]): ClickModel['side'] {
   }
   const dof = Math.max(1, L.length + R.length - 2);
   for (let q = 0; q < cov.length; q++) cov[q] /= dof;
-  return RELATIVE ? { features: feats, muL, muR, cov, ref } : { features: feats, muL, muR, cov };
+  if (!RELATIVE) return { features: feats, muL, muR, cov };
+  return KICK > 0 ? { features: feats, muL, muR, cov, ref, kickWeight: KICK } : { features: feats, muL, muR, cov, ref };
 }
 
 function fitModel(cands: Cand[], trainedOn: string[]): ClickModel {
@@ -286,25 +319,49 @@ interface Tally {
   softWindows: number; softDetected: number; softSideOk: number;
   extras: number; pauseEvents: number; pauseMin: number; negEvents: number; negWindows: number;
   panEvents: number; panMin: number;
+  teachRecs: number; teachOk: number;   // recordings taught (simulated Teach), and how many gave a profile
   negBy: Record<string, { w: number; ev: number }>;
 }
 const newTally = (): Tally => ({
   windows: 0, detected: 0, sideOk: 0, sideOkL: 0, detL: 0, sideOkR: 0, detR: 0,
   softWindows: 0, softDetected: 0, softSideOk: 0,
-  extras: 0, pauseEvents: 0, pauseMin: 0, negEvents: 0, negWindows: 0, panEvents: 0, panMin: 0, negBy: {},
+  extras: 0, pauseEvents: 0, pauseMin: 0, negEvents: 0, negWindows: 0, panEvents: 0, panMin: 0, teachRecs: 0, teachOk: 0, negBy: {},
 });
 
-function evaluate(model: AnyClickModel, recs: Rec[], sens: number, softScale: number, into: Tally, parity = -1, ctx?: CtxMap): void {
-  const mine = (w: Win): boolean => parity < 0 || w.ord % 2 === parity;
+/** Simulated Teach on a recording: the first TEACH_N normal taps of each finger, heard as the click tester hears them while
+ *  teaching. Returns the profile (null when fewer than 3 taps of a finger were heard, as the tester refuses then) and the windows used. */
+function teachOn(model: AnyClickModel, rec: Rec, samples: ImuReading[]): { profile: ClickProfile | null; used: Set<Win> } {
+  const used = new Set<Win>();
+  if (!model || isFirstModel(model) || rec.kind === 'panning') return { profile: null, used };
+  const det = createClickDetector({ sampleRateHz: rec.fs, model, sensitivity: 2, profile: { ampMinG: 0.03 }, emitRejected: true });
+  const evs: ClickEvent[] = [];
+  for (const s of samples) { const e = det.step(s); if (e) evs.push(e); }
+  const taps: { side: Side; ev: ClickEvent }[] = [];
+  for (const side of ['L', 'R'] as const) {
+    for (const w of rec.clicks.filter((x) => x.label === side && !isSoftSection(x.section)).slice(0, TEACH_N)) {
+      used.add(w);
+      const inW = evs.filter((e) => e.t >= w.t0 && e.t <= w.t1);
+      if (inW.length) taps.push({ side, ev: inW.reduce((a, e) => (e.peakG > a.peakG ? e : a)) });
+    }
+  }
+  const n = (side: Side): number => taps.filter((x) => x.side === side).length;
+  if (n('L') < 3 || n('R') < 3) return { profile: null, used };
+  const { ref, muL, muR, kick } = buildProfile(model as ClickModel, { taps, negatives: [] }).profile;   // finger part only
+  return { profile: { ref, muL, muR, kick }, used };
+}
+
+function evaluate(model: AnyClickModel, recs: Rec[], sens: number, softScale: number, into: Tally, ctx?: CtxMap, teach = false): void {
   for (const rec of recs) {
     const samples = rec.kind === 'panning' ? rec.samples : scaleTapBand(rec.samples, rec.fs, softScale);
-    const det = createClickDetector({ sampleRateHz: rec.fs, model, sensitivity: sens });
+    const taught = teach ? teachOn(model, rec, samples) : { profile: null, used: new Set<Win>() };
+    if (teach && rec.kind !== 'panning') { into.teachRecs++; if (taught.profile) into.teachOk++; }
+    const det = createClickDetector({ sampleRateHz: rec.fs, model, sensitivity: sens, profile: taught.profile });
     const evs: ClickEvent[] = [];
     for (const s of samples) { const e = det.step(s); if (e) evs.push(e); }
     if (rec.kind === 'panning') { into.panEvents += evs.length; into.panMin += rec.minutes; continue; }
     const used = new Set<ClickEvent>();
     for (const w of rec.clicks) {
-      if (!mine(w)) continue;
+      if (taught.used.has(w)) continue;
       const inWin = evs.filter((e) => e.t >= w.t0 && e.t <= w.t1);
       inWin.forEach((e) => used.add(e));
       const best = inWin.reduce<ClickEvent | null>((b, e) => (!b || e.peakG > b.peakG ? e : b), null);
@@ -322,7 +379,6 @@ function evaluate(model: AnyClickModel, recs: Rec[], sens: number, softScale: nu
       if (ctx && rec.kind === 'clicks3') addCtx(ctx, w, best);
     }
     for (const w of rec.negs) {
-      if (!mine(w)) continue;
       into.negWindows++;
       if (ctx && rec.kind === 'clicks3') for (const e of evs) if (e.t >= w.t0 && e.t <= w.t1) addNegCtx(ctx, w.section);
       if (ctx && rec.kind === 'clicks3') addNegWin(ctx, w.section);
@@ -330,7 +386,7 @@ function evaluate(model: AnyClickModel, recs: Rec[], sens: number, softScale: nu
       nb.w++;
       for (const e of evs) if (e.t >= w.t0 && e.t <= w.t1) { into.negEvents++; nb.ev++; used.add(e); }
     }
-    if (parity < 0) { into.pauseEvents += evs.filter((e) => !used.has(e)).length; into.pauseMin += rec.minutes; }
+    into.pauseEvents += evs.filter((e) => !used.has(e)).length; into.pauseMin += rec.minutes;
   }
 }
 
@@ -392,6 +448,7 @@ function report(label: string, t: Tally): void {
   if (t.negWindows) parts.push(`${t.negEvents} events in ${t.negWindows} non-click windows`);
   if (t.negWindows) parts.push(`by motion: ${Object.entries(t.negBy).map(([k, v]) => `${k} ${v.ev}/${v.w}`).join(' ')}`);
   parts.push(`panning ${per(t.panEvents, t.panMin).trim()}/min (${t.panEvents} in ${t.panMin.toFixed(1)} min)`);
+  if (t.teachRecs) parts.push(`taught ${t.teachOk}/${t.teachRecs} recordings (first ${TEACH_N}+${TEACH_N} normal taps, left out; finger part only)`);
   console.log(`  ${label.padEnd(26)} ${parts.join(' | ')}`);
 }
 
@@ -406,7 +463,7 @@ recs.forEach((rec, i) => {
   const c = cands[i];
   const nT = c.filter((x) => x.cls === 'tap').length;
   const soft = c.filter((x) => x.cls === 'tap' && x.soft).length;
-  console.log(`  ${rec.name.padEnd(40)} ${rec.kind.padEnd(7)} ${rec.minutes.toFixed(1)} min  windows ${rec.clicks.length} (taps found ${nT}, soft ${soft}), non-click windows ${rec.negs.length}, candidates ${c.length} (neg ${c.filter((x) => x.cls === 'neg').length}, unlabelled ${c.filter((x) => x.cls === 'unl').length}, extra ${c.filter((x) => x.cls === 'extra').length})`);
+  console.log(`  ${rec.name.padEnd(40)} ${rec.kind.padEnd(7)} ${rec.setup.padEnd(14)} ${rec.minutes.toFixed(1)} min  windows ${rec.clicks.length} (taps found ${nT}, soft ${soft}), non-click windows ${rec.negs.length}, candidates ${c.length} (neg ${c.filter((x) => x.cls === 'neg').length}, unlabelled ${c.filter((x) => x.cls === 'unl').length}, extra ${c.filter((x) => x.cls === 'extra').length})`);
 });
 if (EVAL_ONLY) {
   const id = argVal('model');
@@ -415,68 +472,82 @@ if (EVAL_ONLY) {
   if (info.id !== id) throw new Error(`unknown model "${id}" (${CLICK_MODELS.map((m) => m.id).join(', ')})`);
   console.log('');
   console.log(`Fixed model "${info.id}" (no training), sensitivity 1`);
-  const all = newTally(), ctx = newCtx();
+  const all = newTally(), allTaught = newTally(), ctx = newCtx();
   for (const rec of recs) {
     const t = newTally(), c = newCtx();
-    evaluate(info.model, [rec], 1, 1, t, -1, c);
-    evaluate(info.model, [rec], 1, 1, all, -1, ctx);
+    evaluate(info.model, [rec], 1, 1, t, c);
+    evaluate(info.model, [rec], 1, 1, all, ctx);
     report(rec.name.slice(0, 26), t);
     if (rec.kind === 'clicks3') printCtx(`${rec.name}`, c);
   }
   report('all files', all);
+  if (!isFirstModel(info.model)) {
+    evaluate(info.model, recs, 1, 1, allTaught, undefined, true);
+    report('all files, Teach 5+5 (finger)', allTaught);
+  }
   printCtx('clicks3 files together', ctx);
   process.exit(0);
 }
 
-// Groups for leave-one-group-out: every clicks recording is a group; a clicks v2 recording is split into
-// two groups by the order of its windows (even / odd), because one session is all there is. The even/odd
-// split shares the session (same hand position and mood), so it is more optimistic than a new take.
-interface Group { recs: number[]; parity: number }
-const groups: Group[] = [];
-recs.forEach((r, i) => {
-  if (r.kind === 'clicks2' || r.kind === 'clicks3') { groups.push({ recs: [i], parity: 0 }, { recs: [i], parity: 1 }); }
-  else if (r.kind === 'clicks') groups.push({ recs: [i], parity: -1 });
-});
+// Leave-one-recording-out: every clicks recording is a group (never split: a recording's own taps are near-copies
+// of each other); the panning recordings are spread over the groups.
+const groups: number[][] = [];
+recs.forEach((r, i) => { if (r.kind !== 'panning') groups.push([i]); });
 if (groups.length === 0) throw new Error('need at least one clicks recording');
 const panIdx = recs.map((r, i) => (r.kind === 'panning' ? i : -1)).filter((i) => i >= 0);
-panIdx.forEach((i, k) => groups[k % groups.length].recs.push(i));
+panIdx.forEach((i, k) => groups[k % groups.length].push(i));
 const G = groups.length;
-const groupName = (g: Group): string => g.recs.filter((i) => recs[i].kind !== 'panning').map((i) => recs[i].name.split('_')[0] + recs[i].name.split('_')[1].replace('take', '') + (g.parity >= 0 ? (g.parity ? ' odd' : ' even') : '')).join(',');
+const shortName = (i: number): string => recs[i].name.split('_')[0] + recs[i].name.split('_')[1].replace('take', '');
+const without = (held: number[]): Cand[] => cands.flatMap((c, i) => (held.includes(i) ? [] : c));
 
 console.log('');
-console.log(G > 1 ? 'Leave-one-group-out (fit on the other groups, run the gated detector on the held-out one)' : 'Only one clicks recording: no cross-validation, training-set numbers only');
+console.log(G > 1 ? 'Leave-one-recording-out (fit on the other recordings, run the gated detector on the held-out one)' : 'Only one clicks recording: no cross-validation, training-set numbers only');
 const cvCtx = newCtx();
 const cv: Record<string, Tally> = {
-  'sens 1': newTally(), 'sens 0.75': newTally(), 'sens 1.5': newTally(),
+  'sens 1': newTally(), 'sens 1, Teach 5+5 (finger)': newTally(), 'sens 0.75': newTally(), 'sens 1.5': newTally(),
   'tap x0.5 (soft), sens 1': newTally(), 'tap x0.5, sens 1.5': newTally(),
 };
 if (G > 1) {
   for (let g = 0; g < G; g++) {
-    const grp = groups[g];
-    const trainC = cands.flatMap((c, i) => {
-      if (!grp.recs.includes(i)) return c;
-      if (grp.parity < 0 || recs[i].kind === 'panning') return [];
-      return c.filter((x) => x.ord >= 0 && x.ord % 2 !== grp.parity);   // the other half of the same v2 recording
-    });
-    const test = grp.recs.map((i) => recs[i]);
-    const model = fitModel(trainC, []);
-    evaluate(model, test, 1, 1, cv['sens 1'], grp.parity, cvCtx);
-    evaluate(model, test, 0.75, 1, cv['sens 0.75'], grp.parity);
-    evaluate(model, test, 1.5, 1, cv['sens 1.5'], grp.parity);
-    evaluate(model, test, 1, 0.5, cv['tap x0.5 (soft), sens 1'], grp.parity);
-    evaluate(model, test, 1.5, 0.5, cv['tap x0.5, sens 1.5'], grp.parity);
+    const held = groups[g];
+    const test = held.map((i) => recs[i]);
+    const model = fitModel(without(held), []);
+    evaluate(model, test, 1, 1, cv['sens 1'], cvCtx);
+    evaluate(model, test, 1, 1, cv['sens 1, Teach 5+5 (finger)'], undefined, true);
+    evaluate(model, test, 0.75, 1, cv['sens 0.75']);
+    evaluate(model, test, 1.5, 1, cv['sens 1.5']);
+    evaluate(model, test, 1, 0.5, cv['tap x0.5 (soft), sens 1']);
+    evaluate(model, test, 1.5, 0.5, cv['tap x0.5, sens 1.5']);
     const one = newTally();
-    evaluate(model, test, 1, 1, one, grp.parity);
-    report(`fold ${g + 1} (${groupName(grp)})`, one);
+    evaluate(model, test, 1, 1, one);
+    report(`fold ${g + 1} (${held.filter((i) => recs[i].kind !== 'panning').map(shortName).join(',')})`, one);
   }
   console.log('  all folds:');
   for (const [k, t] of Object.entries(cv)) report(k, t);
-  printCtx('clicks3 by context, leave-one-group-out, sens 1', cvCtx);
+  printCtx('clicks3 by context, leave-one-recording-out, sens 1', cvCtx);
+}
+
+// Leave-one-setup-out: a strap or mounting the model has never seen (the honest number before anyone runs Teach)
+const setups = [...new Set(recs.filter((r) => r.kind !== 'panning').map((r) => r.setup))];
+if (setups.length > 1) {
+  console.log('');
+  console.log('Leave-one-setup-out (fit on the other setups, run on every recording of this one)');
+  for (const su of setups) {
+    const held = recs.map((r, i) => (r.setup === su ? i : -1)).filter((i) => i >= 0);
+    const test = held.map((i) => recs[i]);
+    const model = fitModel(without(held), []);
+    const plain = newTally(), taught = newTally(), ctx = newCtx();
+    evaluate(model, test, 1, 1, plain, ctx);
+    evaluate(model, test, 1, 1, taught, undefined, true);
+    report(`${su}, sens 1`, plain);
+    report(`${su}, Teach 5+5 (finger)`, taught);
+    printCtx(`clicks3 by context, ${su} held out, sens 1`, ctx);
+  }
 }
 
 const finalModel = fitModel(cands.flat(), recs.map((r) => r.name));
 const train = newTally(), trainCtx = newCtx();
-evaluate(finalModel, recs, 1, 1, train, -1, trainCtx);
+evaluate(finalModel, recs, 1, 1, train, trainCtx);
 console.log('');
 console.log('Final model on all recordings (training-set numbers, optimistic)');
 report('sens 1', train);
@@ -494,8 +565,9 @@ if (DRY) {
   const num = (v: number): string => String(Number(v.toPrecision(7)));
   const list = (xs: number[]): string => `[${xs.map(num).join(', ')}]`;
   const t = finalModel.tap, s = finalModel.side;
-  const sideDoc = RELATIVE ? `${s.features.join(' and ')}, each minus the session's typical tap (ref = fallback)` : `${s.features.join(' and ')} (absolute, no typical tap)`;
-  const source = `// Generated by scripts/train-clicks.ts (npm run train:clicks -- --name=${NAME} --side=${SIDE_MODE}). Do not edit by hand:
+  const sideDoc = (RELATIVE ? `${s.features.join(' and ')}, each minus the session's typical tap (ref = fallback)` : `${s.features.join(' and ')} (absolute, no typical tap)`)
+    + (s.kickWeight ? `, plus ${num(s.kickWeight)} x the wrist-roll term Teach learns` : '');
+  const source = `// Generated by scripts/train-clicks.ts (npm run train:clicks -- ${args.filter((a) => a.startsWith('--') && a !== '--dry').join(' ') || `--name=${NAME}`}). Do not edit by hand:
 // change the recordings or the detector, then run the script again to regenerate this file.
 import type { ClickModel } from '../detector.ts';
 
@@ -517,7 +589,7 @@ export const ${CONST_NAME}: ClickModel = {
     features: ${JSON.stringify(s.features)},
     muL: ${list(s.muL)},
     muR: ${list(s.muR)},
-    cov: ${list(s.cov)},${RELATIVE ? `\n    ref: ${list(s.ref!)},` : ''}
+    cov: ${list(s.cov)},${RELATIVE ? `\n    ref: ${list(s.ref!)},` : ''}${s.kickWeight ? `\n    kickWeight: ${num(s.kickWeight)},` : ''}
   },
   trainedOn: ${JSON.stringify(finalModel.trainedOn)},
 };
