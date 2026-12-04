@@ -55,7 +55,7 @@ export const INFO: Record<string, string> = {
 
   // ── pipeline modes ──
   fusionMode: 'How tilt (gravity) is tracked. "Accel" modes move the cursor from the accelerometer alone and ignore the gyro (Kalman or complementary filter). Madgwick fuses gyro and accel. Gyro only never corrects with the accel. Static freezes orientation at the start. Switching recalibrates.',
-  motionModel: 'How acceleration becomes cursor motion. Stroke tracker: a stroke starts in the direction of the first push, only braking along it counts, and velocity is set to 0 when braking ends. Plain integration: velocity = integral of acceleration all the time. Stroke + rest correction: integrate each move from rest to rest, then remove its drift when the hand comes to rest.',
+  motionModel: 'How the IMU drives the cursor. Stroke tracker follows the push and brake of each stroke. Plain integration accumulates acceleration continuously. Stroke + rest correction removes drift at the end of each move. Panning uses the Dec 4 fit to map gyro yaw to horizontal motion, regardless of the fusion mode.',
   adaptiveBeta: 'Madgwick fusion gain: trust the accelerometer more while the hand is still and the gyro more while it moves. Off: one fixed gain ("Madgwick β (non-adaptive)").',
   biasTracking: 'Keeps refining the gyro bias whenever the hand is still, so slow sensor warm-up drift is corrected. Off: the bias stays at its start-up value.',
 

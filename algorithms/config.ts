@@ -1,3 +1,6 @@
+import { PANNING_MODEL } from './motion/panning-model.ts';
+import type { PanningModel } from './motion/panning.ts';
+
 // Every tunable parameter of the processing pipeline lives in ONE plain object.
 // Units are SI unless the name says otherwise (…G = g, …Dps = °/s, …Ms = ms).
 // On the ESP32 this maps directly to a `struct PipelineConfig`.
@@ -6,8 +9,8 @@ export type FusionMode = 'madgwick' | 'gyro-only' | 'static' | 'accel-complement
 
 /** Modes that move the cursor from the accelerometer alone (the gyro is ignored for motion). */
 export const isAccelOnly = (m: FusionMode): boolean => m === 'accel-complementary' || m === 'accel-kalman';
-/** How linear acceleration becomes cursor motion: one continuous integration, or stroke by stroke. */
-export type MotionModel = 'integrate' | 'stroke' | 'segment';
+/** How the IMU readings become cursor motion. */
+export type MotionModel = 'integrate' | 'stroke' | 'segment' | 'panning';
 export type SegLive = 'raw' | 'stroke';
 export type ClassifierKind = 'logistic' | 'centroid';
 export type ClickSource = 'model' | 'legacy';
@@ -97,6 +100,7 @@ export interface PipelineConfig {
   // 5. Integration
   motionModel: MotionModel;     // 'integrate': velocity = ∫ accel all the time; 'stroke': see stroke.ts;
                                 // 'segment': integrate per move (rest to rest), then remove the drift (linear detrend)
+  panningModel: PanningModel;   // fitted yaw-to-horizontal-motion mapping for motionModel 'panning'
   // 5c. Segment model (motionModel 'segment')
   segRestDps: number;           // rest: |gyro − bias| below this (°/s), …
   segRestSpreadG: number;       // …and accel spread (gravity tracker) below this (g) …
@@ -218,6 +222,7 @@ export const DEFAULT_PIPELINE_CONFIG: PipelineConfig = {
   slideQuietMs: 40,
 
   motionModel: 'integrate',
+  panningModel: PANNING_MODEL,
   velocityDecayPerS: 0.05,
 
   segRestDps: 3,

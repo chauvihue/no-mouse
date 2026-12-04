@@ -13,6 +13,7 @@
     "bench:real": "node scripts/bench-real.ts",
     "bench:moves": "node scripts/bench-moves.ts",
     "bench:pan": "node scripts/bench-pan.ts",
+    "train:panning": "node scripts/train-panning.ts",
     "analyze:clicks": "node scripts/analyze-clicks.ts",
     "train:clicks": "node scripts/train-clicks.ts",
     "replay:clicks": "node scripts/replay-clicks.ts"

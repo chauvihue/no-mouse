@@ -455,7 +455,7 @@ for (const st of PIPELINE_STEPS) {
   addInfo(lab, 'fusionMode');
   const labM = document.createElement('label');
   const selM = document.createElement('select');
-  selM.innerHTML = '<option value="stroke">Stroke tracker (push → brake → halt)</option><option value="integrate">Plain double integration</option><option value="segment">Stroke + rest-to-rest correction (gyro mode)</option>';
+  selM.innerHTML = '<option value="stroke">Stroke tracker (push → brake → halt)</option><option value="integrate">Plain double integration</option><option value="segment">Stroke + rest-to-rest correction (gyro mode)</option><option value="panning">Panning (Dec 4 recording)</option>';
   selM.id = 'motionModel';
   selM.value = P().motionModel;
   selM.addEventListener('change', () => { P().motionModel = selM.value as MotionModel; session.pipe.stroke.reset(); });
@@ -841,6 +841,7 @@ const COMPARE_MODES: [FusionMode, MotionModel, string][] = [
   ['accel-complementary', 'stroke', 'Accel only: complementary · stroke tracker'], ['accel-complementary', 'integrate', 'Accel only: complementary · plain integration'],
   ['madgwick', 'stroke', 'Madgwick (gyro + accel) · stroke tracker'], ['madgwick', 'integrate', 'Madgwick (gyro + accel) · plain integration'],
   ['madgwick', 'segment', 'Madgwick (gyro + accel) · rest-to-rest correction'],
+  ['accel-kalman', 'panning', 'Panning (Dec 4 recording)'],
 ];
 function cursorBehaviour(d: ReplayData, cfg: PipelineConfig) {
   const pipe = new Pipeline(cfg);

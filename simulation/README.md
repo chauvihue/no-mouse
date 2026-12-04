@@ -158,6 +158,10 @@ The screen edges also act as a wall: velocity pushing further out is dropped, so
 
 The app starts with the **stroke tracker**. **Plain double integration** is the old behaviour. Clicks (**8. Click freeze** and **9. Click detection**) start switched on with live input and replays, using the click model; in the simulator they start switched off (its vibration can set off the legacy trigger, and the simulator adds no tap jolts while they are off). Tick them under Pipeline steps to change that.
 
+**Panning (Dec 4 recording)** drives horizontal cursor motion from gyro yaw about the gravity axis. It uses the wrist's rotation during sideways desk slides, with a deadband and a penalty for pitch and roll. Try it with live IMU or replay the December 4 panning CSV. Use the same desk-slide motion as the recording, with a sideways swing of the forearm.
+
+Run `npm run train:panning -- /path/to/panning.csv` from `simulation/` to evaluate a fit on one complete panning v1 recording. Each fold holds out one left/right pair per speed and fits on the other pairs. Add `--write` to refit on all 24 moves and regenerate `algorithms/motion/panning-model.ts`. The comparison reports errors against the intended endpoints of one session.
+
 **Is double integration lossy?** Not in itself. Integrating the *true* hand acceleration twice at 1 kHz reproduces the path exactly (0.0000 mm error over 34 cm of strokes). Adding MPU-6050 white noise (400 µg/√Hz) costs under 2 mm per stroke. The real loss is upstream: any tilt error leaks gravity into "hand acceleration", and integrating twice turns 0.02 g into centimetres within half a second. Without a gyro, wrist wobble during a stroke is exactly such a tilt error.
 
 **The stroke tracker** (`../algorithms/motion/stroke.ts`) uses what a mouse stroke looks like instead of integrating forever:

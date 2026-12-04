@@ -12,6 +12,7 @@ import type { PipelineConfig } from './config.ts';
 import { DEFAULT_PIPELINE_CONFIG, isAccelOnly } from './config.ts';
 import { madgwickUpdateIMU } from './fusion/madgwick.ts';
 import { GravityTracker } from './fusion/gravity.ts';
+import { PanningTracker, panningRate } from './motion/panning.ts';
 import { StrokeTracker } from './motion/stroke.ts';
 import type { StrokePhase } from './motion/stroke.ts';
 import { DEG, G, quatFromEuler, quatFromGravity, quatYaw, rotateToWorld } from './shared/math.ts';
@@ -92,6 +93,8 @@ export class Pipeline {
   /** Stroke-by-stroke motion (motionModel 'stroke'). */
   readonly stroke = new StrokeTracker();
   private strokeFrom = [0, 0, 0, 0]; // pos and cursor where the current stroke started
+  readonly panning = new PanningTracker();
+  private panningActive = false;
 
   // Segment model (motionModel 'segment'): one segment per move, from the stillness flag going false
   // to it going true again. Its lin is stored so the drift can be removed when the segment ends.
@@ -183,6 +186,7 @@ export class Pipeline {
     this.capturing = false; this.refractoryUntil = -1;
     this.clicks.reset();
     this.stroke.reset();
+    this.panningActive = false;
     this.rtN = 0;
     this.segActive = false; this.segRestN = 0; this.segN = 0; this.segOverflow = false; this.segVx = 0; this.segVy = 0;
     this.fsMean[0] = 0; this.fsMean[1] = 0; this.fsMean[2] = 1; this.fsVar = 0; this.fsSpread = 0;
@@ -281,6 +285,8 @@ export class Pipeline {
     const gx = s.gx - this.gyroBias[0], gy = s.gy - this.gyroBias[1], gz = s.gz - this.gyroBias[2];
     const frozen = k < this.frozenUntil;
     const accelOnly = isAccelOnly(c.fusionMode);
+    const panModel = c.motionModel === 'panning';
+    if (!panModel && this.panningActive) this.vel[0] = 0;
     const lin = o.lin;
     this.gravity.observe(ax, ay, az, dt); // accel spread: for the Kalman gain and the rest test
     if (c.motionModel === 'segment') {
@@ -447,7 +453,8 @@ export class Pipeline {
     const mGyr = accelOnly ? 0 : Math.hypot(this.sums[2], this.sums[3], this.sums[4]) / W; // accel-only: ignore the gyro
     const quietNow = mAcc < c.stillAccelG && mGyr < c.stillGyroDps && k - this.lastSpike >= W;
     this.quiet = quietNow ? this.quiet + 1 : 0;
-    const speedEst = Math.hypot(this.vel[0], this.vel[1]);
+    // The gyro mapping has no velocity integrator to protect with a longer stillness hold.
+    const speedEst = panModel ? 0 : Math.hypot(this.vel[0], this.vel[1]);
     const holdN = (c.stillHoldMs + Math.min(c.stillHoldMaxExtraMs, c.stillHoldPerVel * speedEst)) * fs / 1000;
     const wasStill = this.still;
     const quietStill = this.quiet >= holdN;
@@ -464,7 +471,7 @@ export class Pipeline {
     // Rest just confirmed while the normal test still sees sideways accel: the hand has been
     // at rest for the whole hold, so the motion integrated meanwhile came from the tilt error.
     // Undo it, like the click freeze does (the history ring covers ~0.5 s at 1 kHz).
-    if (atRest && this.restN === restNeed && !quietStill && !isFrozen) {
+    if (atRest && this.restN === restNeed && !quietStill && !isFrozen && !panModel) {
       const back = Math.min(restNeed, k - this.runStart);
       if (back >= 1) {
         const hi = ((k - back) % RING) * 6;
@@ -494,7 +501,7 @@ export class Pipeline {
     const strokeModel = c.motionModel === 'stroke';
     const segModel = c.motionModel === 'segment';
     // (the segment model starts its segment exactly on the stillness edge, so it skips this re-integration)
-    if (wasStill && !this.still && c.enableZupt && !isFrozen && !strokeModel && !segModel) {
+    if (wasStill && !this.still && c.enableZupt && !isFrozen && !strokeModel && !segModel && !panModel) {
       let vx = 0, vy = 0;
       for (let j = W - 1; j >= 1; j--) {
         const idx = ((k - j + RING * 1000) % RING) * 5;
@@ -523,7 +530,18 @@ export class Pipeline {
       }
     }
 
-    if (strokeModel) {
+    if (panModel) {
+      if (!this.panningActive) {
+        this.panning.reset(ax, ay, az);
+        this.stroke.reset();
+        this.segActive = false;
+        this.segRestN = 0;
+      }
+      this.panning.observe(ax, ay, az, gx, gy, gz, dt);
+      const { yawDps, tiltDps } = this.panning;
+      this.vel[0] = isFrozen ? 0 : panningRate(yawDps, tiltDps, c.panningModel) * c.panningModel.metresPerDegree;
+      this.vel[1] = 0;
+    } else if (strokeModel) {
       // ───────────── 5b. Stroke tracker ─────────────
       // velocity only exists inside a stroke, and each stroke ends at exactly zero (stroke.ts)
       const st = this.stroke;
@@ -558,6 +576,8 @@ export class Pipeline {
       if (c.enableZupt && this.still) { this.vel[0] = 0; this.vel[1] = 0; }
     }
 
+    this.panningActive = panModel;
+
     // ───────────── 6. Deadzone ─────────────
     let vx = this.vel[0], vy = this.vel[1];
     const sp = Math.hypot(vx, vy);
@@ -591,7 +611,7 @@ export class Pipeline {
     this.hist[hi + 4] = this.cursor[0]; this.hist[hi + 5] = this.cursor[1];
 
     o.phase = 'running';
-    o.still = this.still;
+    o.still = panModel ? vx === 0 : this.still;
     o.frozen = isFrozen;
     o.strokePhase = this.stroke.phase;
     o.sliding = this.sliding;
