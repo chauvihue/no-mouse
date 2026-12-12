@@ -183,6 +183,7 @@ th { color: var(--ink-2); font-weight: 600; }
 .guide-panel.count { --guide-bg: var(--surface-2); --guide-fg: var(--ink); }
 .guide-panel.clickL { --guide-bg: var(--s7); --guide-fg: #fff; }
 .guide-panel.clickR { --guide-bg: var(--s3); --guide-fg: #fff; }
+.guide-panel.gesture { --guide-bg: #b04bd6; --guide-fg: #fff; }
 .guide-head { font-size: clamp(14px, 3.2vw, 20px); font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
 .guide-text { font-size: clamp(28px, 7vw, 56px); font-weight: 700; line-height: 1.15; }
 .guide-time { font-size: clamp(60px, 17vw, 150px); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }

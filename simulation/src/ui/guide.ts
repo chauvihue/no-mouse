@@ -2,14 +2,15 @@
 // IMU is recorded. Three scripts: "panning" (slide between two marks 10 cm apart, with pauses),
 // "clicks" (hand stays on the paper, tap index = left click or pinky = right click), "clicks2"
 // (clicks v2: firm and soft taps in shuffled order, plus labelled non-click motions as negatives) and
-// "clicks3" (clicks v3: real-use clicks: tap shortly after a motion stops, while moving, soft/firm, light pinky).
+// "clicks3" (clicks v3: real-use clicks: tap shortly after a motion stops, while moving, soft/firm, light pinky) and
+// "toggle" (on/off gesture: the mouse activate/deactivate gesture from rest and while using, plus everyday no-gesture motions).
 // Every recorded sample is labelled with the step active when it was processed.
 //
 // All times are measured from one performance.now() reference: the countdown starts at the
 // button click and every step boundary is an offset from the end of the countdown.
 
-export type ScriptId = 'panning' | 'clicks' | 'clicks2' | 'clicks3';
-export type StepKind = 'still' | 'move' | 'pause' | 'tilt' | 'click' | 'neg';
+export type ScriptId = 'panning' | 'clicks' | 'clicks2' | 'clicks3' | 'toggle';
+export type StepKind = 'still' | 'move' | 'pause' | 'tilt' | 'click' | 'neg' | 'gesture';
 
 export interface GuideStep {
   kind: StepKind;
@@ -90,6 +91,17 @@ const NEG_LABEL: Record<string, StepLabel> = {
   pan: { intent: 'pan normally with no clicks', expect: 'cursor follows hand and no click' },
   'move-stop': { intent: 'move to a spot and stop with no tap', expect: 'cursor stops and no click' },
 };
+const TOGGLE_NEG_LABEL: Record<string, StepLabel> = {
+  point: { intent: 'point around normally with no gesture', expect: 'no toggle' },
+  pan: { intent: 'point around normally with no gesture', expect: 'no toggle' },
+  taps: { intent: 'tap index and pinky (clicks) with no gesture', expect: 'no toggle' },
+  scroll: { intent: 'twist forearm to scroll with no gesture', expect: 'no toggle' },
+  desk: { intent: 'rest hand flat on the desk', expect: 'no toggle' },
+  reach: { intent: 'reach for something and come back', expect: 'no toggle' },
+  face: { intent: 'touch face or scratch head', expect: 'no toggle' },
+  shake: { intent: 'shake out the hand loosely', expect: 'no toggle' },
+  type: { intent: 'pretend to type', expect: 'no toggle' },
+};
 const SETTLE_MOVE: Record<string, StepLabel> = {
   'slide-left': { intent: 'slide left', expect: 'cursor moves left' },
   'slide-right': { intent: 'slide right', expect: 'cursor moves right' },
@@ -124,8 +136,12 @@ export function describeStep(script: ScriptId, st: LabelFields, prev?: Partial<L
       else if (script === 'panning') r = { intent: section === 'start' ? 'hold still on the left mark' : 'rest on the left mark', expect: 'nothing' };
       else r = { intent: 'rest and keep the hand still', expect: 'nothing' };
       break;
+    case 'gesture':
+      r = { intent: section === 'in-use' ? 'do the on/off gesture right after pointing' : 'do the on/off gesture', expect: 'mouse toggles on/off' };
+      break;
     case 'pause':
-      if (script === 'panning' && prev?.kind === 'move') r = { intent: `hold still on the ${prev.dir! > 0 ? 'right' : 'left'} mark`, expect: 'cursor stops' };
+      if (script === 'toggle') r = { intent: 'hold still', expect: 'nothing' };
+      else if (script === 'panning' && prev?.kind === 'move') r = { intent: `hold still on the ${prev.dir! > 0 ? 'right' : 'left'} mark`, expect: 'cursor stops' };
       else if (script === 'panning') r = { intent: 'hold still on the mark', expect: 'cursor stops' };
       else if (section === 'while-moving') r = { intent: 'stop and keep the hand still', expect: 'cursor stops' };
       else r = { intent: 'relax and keep the hand still', expect: 'no click' };
@@ -134,14 +150,15 @@ export function describeStep(script: ScriptId, st: LabelFields, prev?: Partial<L
       r = { intent: 'rock the wrist slowly with no sliding', expect: 'cursor stays put' };
       break;
     default:
-      r = NEG_LABEL[section] ?? { intent: `no-tap motion (${section})`, expect: 'no click' };
+      if (script === 'toggle') r = TOGGLE_NEG_LABEL[section] ?? { intent: `no-gesture motion (${section})`, expect: 'no toggle' };
+      else r = NEG_LABEL[section] ?? { intent: `no-tap motion (${section})`, expect: 'no click' };
   }
   return { intent: r.intent.replace(/,/g, ' '), expect: r.expect.replace(/,/g, ' ') };
 }
 
 /** The step column of a segment line: the kind, plus its index for moves / clicks / no-tap motions. */
 export function stepName(kind: StepKind, n: number): string {
-  return kind === 'move' || kind === 'click' || kind === 'neg' ? `${kind} ${n}` : kind;
+  return kind === 'move' || kind === 'click' || kind === 'neg' || kind === 'gesture' ? `${kind} ${n}` : kind;
 }
 
 /** Labels for every step of a script, in order. */
@@ -391,6 +408,55 @@ function clicks3Steps(take: number): GuideStep[] {
   return out;
 }
 
+// ── on/off gesture v1 ──
+// Positives: the user's mouse activate/deactivate gesture, from rest and right after pointing (guide_step gesture,
+// section rest / in-use). Negatives: everyday motions without it (guide_step neg, the section names the motion).
+const TG_REST_N = 10;
+const TG_REST_S = 2.5;
+const TG_REST_PAUSE_S = 3;
+const TG_USE_N = 6;
+const TG_POINT_S = 3;
+const TG_USE_S = 2.5;
+const TG_USE_PAUSE_S = 2;
+const TG_NEG_PAUSE_S = 2;
+const TOGGLE_NEG_MOTIONS: { id: string; seconds: number; text: string }[] = [
+  { id: 'pan', seconds: 20, text: 'Point around normally: swing and tilt, NO gesture' },
+  { id: 'taps', seconds: 10, text: 'Tap index and pinky a few times (clicks)' },
+  { id: 'scroll', seconds: 10, text: 'Twist your forearm to scroll, back and forth' },
+  { id: 'desk', seconds: 5, text: 'Rest your hand flat on the desk' },
+  { id: 'reach', seconds: 6, text: 'Reach for something and come back' },
+  { id: 'face', seconds: 5, text: 'Touch your face or scratch your head' },
+  { id: 'shake', seconds: 5, text: 'Shake out your hand loosely' },
+  { id: 'type', seconds: 8, text: 'Pretend to type on a keyboard' },
+];
+
+function toggleSteps(): GuideStep[] {
+  const out: GuideStep[] = [
+    step({ kind: 'still', section: 'start', seconds: 5, text: 'Rest your hand still', head: 'GET READY' }),
+    step({ kind: 'still', section: 'intro', seconds: 3, head: '1 · GESTURE FROM REST', text: 'Hold still, then do your on/off gesture when told' }),
+  ];
+  for (let k = 1; k <= TG_REST_N; k++) {
+    const base = { section: 'rest', n: k, of: TG_REST_N, head: `1 · gesture from rest · ${k} / ${TG_REST_N}` };
+    out.push(step({ ...base, kind: 'gesture', seconds: TG_REST_S, text: 'Do your ON/OFF gesture', big: 'GESTURE' }));
+    out.push(step({ ...base, kind: 'pause', seconds: TG_REST_PAUSE_S, text: 'Hold still' }));
+  }
+  out.push(step({ kind: 'still', section: 'intro', seconds: 3, head: '2 · GESTURE WHILE USING', text: 'Point around, then do the gesture when told' }));
+  for (let k = 1; k <= TG_USE_N; k++) {
+    const head = `2 · gesture while using · ${k} / ${TG_USE_N}`;
+    out.push(step({ kind: 'neg', section: 'point', seconds: TG_POINT_S, n: k, of: TG_USE_N, head, text: 'Point around normally (no gesture)' }));
+    out.push(step({ kind: 'gesture', section: 'in-use', seconds: TG_USE_S, n: k, of: TG_USE_N, head, text: 'Do your ON/OFF gesture', big: 'GESTURE' }));
+    out.push(step({ kind: 'pause', section: 'in-use', seconds: TG_USE_PAUSE_S, n: k, of: TG_USE_N, head, text: 'Hold still' }));
+  }
+  out.push(step({ kind: 'still', section: 'intro', seconds: 3, head: '3 · NO GESTURE', text: 'Everyday motions: do NOT do the gesture' }));
+  TOGGLE_NEG_MOTIONS.forEach((m, i) => {
+    const base = { section: m.id, n: i + 1, of: TOGGLE_NEG_MOTIONS.length, head: `3 · no gesture · ${i + 1} / ${TOGGLE_NEG_MOTIONS.length}` };
+    out.push(step({ ...base, kind: 'neg', seconds: m.seconds, text: m.text }));
+    out.push(step({ ...base, kind: 'pause', seconds: TG_NEG_PAUSE_S, text: 'Hold still' }));
+  });
+  out.push(step({ kind: 'still', section: 'end', seconds: 5, head: 'FINISHING', text: 'Hold still, finishing' }));
+  return out;
+}
+
 /** The script for `id`; clicks v3 is built per take number (its shuffles are seeded by the take). */
 export function scriptFor(id: ScriptId, take: number): GuideScript {
   return id === 'clicks3' ? buildClicks3(take) : GUIDE_SCRIPTS[id];
@@ -413,6 +479,9 @@ export const GUIDE_SCRIPTS: Record<ScriptId, GuideScript> = {
     `# guide: clicks v2, hand still on the paper, tap ${CLICK_S} s, pause ${CLICK_PAUSE_S} s, firm ${V2_FIRM} shuffled (seed 11), soft ${V2_SOFT} shuffled (seed 12), then non-click motions ${NEG_MOTIONS.map(m => m.section).join('/')} x${V2_NEG_N} labelled guide_step neg, rest 8 s`,
     clicks2Steps()),
   clicks3: buildClicks3(1),
+  toggle: makeScript('toggle', 1, 'On/off gesture (activate / deactivate the mouse)',
+    `# guide: toggle v1, gesture from rest x${TG_REST_N} (${TG_REST_S} s, pause ${TG_REST_PAUSE_S} s), gesture after pointing x${TG_USE_N} (point ${TG_POINT_S} s, gesture ${TG_USE_S} s, pause ${TG_USE_PAUSE_S} s), negatives ${TOGGLE_NEG_MOTIONS.map(m => m.id).join('/')} (guide_step neg), gesture steps are guide_step gesture with section rest or in-use`,
+    toggleSteps()),
 };
 
 /** Index of the step active at `relMs` after the countdown ended, or -1 outside the script. */
@@ -450,7 +519,7 @@ interface Run {
 }
 
 interface View {
-  panel: 'count' | 'move' | 'pause' | 'tilt' | 'clickL' | 'clickR';
+  panel: 'count' | 'move' | 'pause' | 'tilt' | 'clickL' | 'clickR' | 'gesture';
   head: string;
   text: string;
   time: number;          // seconds left in the current step
@@ -461,6 +530,7 @@ interface View {
 
 function panelOf(s: GuideStep): View['panel'] {
   if (s.kind === 'click') return s.click === 'L' ? 'clickL' : 'clickR';
+  if (s.kind === 'gesture') return 'gesture';
   if (s.kind === 'move') return 'move';
   if (s.kind === 'tilt' || s.kind === 'neg') return 'tilt';
   return 'pause';
@@ -470,7 +540,7 @@ function headLabel(s: GuideStep): string {
   if (s.head) return s.head;
   const sec = s.section.toUpperCase();
   const unit = s.unit;
-  if (s.kind === 'move' || s.kind === 'click' || s.kind === 'neg') return `${sec} · ${s.kind === 'neg' ? 'no tap' : unit} ${s.n} / ${s.of}`;
+  if (s.kind === 'move' || s.kind === 'click' || s.kind === 'neg' || s.kind === 'gesture') return `${sec} · ${s.kind === 'neg' ? 'no tap' : unit} ${s.n} / ${s.of}`;
   if (s.kind === 'pause') return `${sec} · pause after ${unit} ${s.n} / ${s.of}`;
   if (s.kind === 'still' && s.section !== 'start' && s.section !== 'end') return `${sec} · rest`;
   return sec;
@@ -493,6 +563,7 @@ function beep(ctx: AudioContext, dest: AudioNode, at: number, freq: number, ms: 
 /** Pitch of the beep at the start of a step: high for panning moves, L/R pitches for clicks, low otherwise. */
 function beepFreq(s: GuideStep): number {
   if (s.kind === 'click') return s.click === 'L' ? 990 : 660;
+  if (s.kind === 'gesture') return 1200;
   if (s.kind === 'neg') return 523;
   return s.kind === 'move' ? 880 : 440;
 }
@@ -660,7 +731,7 @@ export class PanningGuide {
     this.show({
       panel: panelOf(s),
       head: headLabel(s),
-      text: isClick ? s.big ?? `${s.section === 'soft' ? 'SOFT · ' : ''}${CLICK_BIG[s.click as 'L' | 'R']}` : s.text,
+      text: s.kind === 'gesture' ? s.big ?? 'GESTURE' : isClick ? s.big ?? `${s.section === 'soft' ? 'SOFT · ' : ''}${CLICK_BIG[s.click as 'L' | 'R']}` : s.text,
       time: (stepMs - inStep) / 1000,
       next: `Next: ${i + 1 < sc.steps.length ? sc.steps[i + 1].text : 'end of script'}`,
       pace: s.kind === 'move' && !s.noPace ? (s.dir > 0 ? p : 1 - p) : null,

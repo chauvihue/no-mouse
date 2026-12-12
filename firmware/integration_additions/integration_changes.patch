@@ -1,0 +1,391 @@
+diff --git a/platformio.ini b/platformio.ini
+index 96e62ac..015cb82 100644
+--- a/platformio.ini
++++ b/platformio.ini
+@@ -12,5 +12,9 @@ upload_speed = 460800
+ 
+ [env:esp32s3]
+ build_flags = -DARDUINO_USB_CDC_ON_BOOT=1
++; Ash's board has 32 MB octal flash + 8 MB octal PSRAM (WROOM-2 style). A quad-flash build
++; boot-loops on it with "assert failed: do_core_init ... flash_ret == ESP_OK".
++board_build.flash_mode = opi
++board_build.arduino.memory_type = opi_opi
+ 
+ [env:esp32s3_uart]
+diff --git a/src/config.h b/src/config.h
+index afda1a1..cfa2363 100644
+--- a/src/config.h
++++ b/src/config.h
+@@ -53,8 +53,9 @@ constexpr float ACC_GAIN_MIN = 8000.0f;
+ constexpr float ACC_GAIN_MAX = 25000.0f;
+ constexpr float ACC_GAIN_SLOPE = 30000.0f;
+ constexpr float GYRO_DEADBAND_DPS = 3.0f;
+-constexpr float GYRO_GAIN_MIN = 20.0f;
+-constexpr float GYRO_GAIN_MAX = 60.0f;
++// Left/right (swing) speed: cursor counts per degree of swing, slow..fast. Was 20..60.
++constexpr float GYRO_GAIN_MIN = 30.0f;
++constexpr float GYRO_GAIN_MAX = 90.0f;
+ constexpr float GYRO_GAIN_SLOPE = 0.4f;
+ constexpr float TILT_DEADBAND_DPS = 3.0f;
+ constexpr float TILT_GAIN_MIN = 20.0f;
+@@ -66,6 +67,49 @@ constexpr float ONE_EURO_BETA = 0.005f;
+ constexpr float ONE_EURO_DCUTOFF_HZ = 1.0f;
+ constexpr float POINTER_SCALE = 0.5f;
+ 
++// Scrolling: twist the forearm (roll about SENSOR_FORWARD_AXIS). The cursor holds still while scrolling.
++//   Hold: twist past SCROLL_DEADZONE_DEG and hold it; it keeps scrolling, faster the further you twist:
++//         notches/s = (twist angle - deadzone) * SCROLL_RATE_PER_DEG. The angle comes from gravity, so it
++//         doesn't drift; level = the hand's roll at calibration (slowly re-learned while still and level).
++//         Measured on toggle_take01: pointing <= 9 deg, taps <= 11, typing <= 14, the flick briefly ~20;
++//         scroll twists reached 48 deg one way and 100 the other. Reaching and face-touching roll too.
++//   Knob: speed follows how fast you twist (stops when you stop twisting).
++enum class ScrollMode { Hold, Knob };
++constexpr ScrollMode SCROLL_MODE = ScrollMode::Hold;
++constexpr float SCROLL_DEADZONE_DEG = 20.0f;      // Hold: twists smaller than this do nothing
++constexpr float SCROLL_HYSTERESIS_DEG = 5.0f;     // Hold: once scrolling, stops below deadzone - this
++constexpr uint32_t SCROLL_HOLD_START_MS = 300;    // Hold: twist held this long first (ignores shaking)
++constexpr float SCROLL_RATE_PER_DEG = 0.25f;      // Hold: notches/s per degree past the deadzone (45 deg -> ~6/s)
++constexpr float SCROLL_MAX_NOTCHES_S = 30.0f;     // Hold: top speed
++constexpr float SCROLL_NEUTRAL_TAU_S = 10.0f;     // Hold: how slowly "level" follows a still, level hand
++// Knob mode: scroll speed = (twist rate - deadband) * SCROLL_NOTCHES_PER_DEG notches per second.
++constexpr float SCROLL_DEADBAND_DPS = 25.0f;      // slower twists do nothing
++constexpr float SCROLL_NOTCHES_PER_DEG = 0.08f;   // scroll speed
++constexpr float SCROLL_DOMINANCE = 1.5f;          // twist must beat swing+tilt by this factor
++constexpr uint32_t SCROLL_START_MS = 40;          // twist must last this long (ignores finger taps)
++constexpr uint32_t SCROLL_HOLD_MS = 200;          // cursor stays frozen this long after a twist
++constexpr bool SCROLL_INVERT = false;             // true if twisting scrolls the wrong way
++
++// Mouse on/off: a quick wrist flick that snaps back (see flick_toggle.h). Tuned on toggle_take01.
++constexpr bool FLICK_TOGGLE = true;
++const Vec3 FLICK_AXIS(0, 1, 0);                   // sensor side axis (wrist bending up/down)
++constexpr float FLICK_LOBE_DPS = 200.0f;          // each half of the flick must reach this
++constexpr float FLICK_PEAK_DPS = 250.0f;          // and the bigger half this
++constexpr float FLICK_LOBE_END_DPS = 60.0f;       // a half ends below this rate
++constexpr uint32_t FLICK_MERGE_MS = 150;          // same-way pieces this close are one half
++constexpr uint32_t FLICK_GAP_MS = 260;            // max gap between the two halves
++constexpr uint32_t FLICK_BURST_MS = 500;          // max length of the whole flick
++constexpr uint32_t FLICK_PRE_MS = 200;            // just before the flick ...
++constexpr float FLICK_PRE_MAX_DPS = 300.0f;       // ... the hand may point, but not swing hard
++constexpr uint32_t FLICK_POST_SKIP_MS = 80;       // ignore the settle right after the flick, then ...
++constexpr uint32_t FLICK_POST_MS = 150;           // ... for this long ...
++constexpr float FLICK_POST_MAX_DPS = 180.0f;      // ... the hand must be calm (rejects shaking)
++constexpr float FLICK_MIN_JOLT_G = 2.2f;          // real flicks jolt 2.7-5 g
++constexpr uint32_t FLICK_REFRACTORY_MS = 1000;    // one toggle per second at most
++constexpr uint32_t TOGGLE_LOOKBACK_MS = 800;      // cursor motion undone when the flick turns the mouse off
++constexpr float CLICK_GATE_DPS = 300.0f;          // drop a click if the hand rotated faster than this ...
++constexpr uint32_t CLICK_GATE_MS = 300;           // ... within this long (the flick's jolt looks like a tap)
++
+ constexpr char BLE_NAME[] = "No Mouse Integration";
+ constexpr uint32_t REPORT_MS = 10;
+ constexpr uint32_t CLICK_LOOKBACK_MS = 170;
+diff --git a/src/hid_mouse.cpp b/src/hid_mouse.cpp
+index b758772..737a070 100644
+--- a/src/hid_mouse.cpp
++++ b/src/hid_mouse.cpp
+@@ -7,7 +7,8 @@
+ #include "hid_mouse.h"
+ 
+ namespace {
+-// One report with two buttons and signed 16-bit relative X/Y.
++// One report with two buttons, signed 16-bit relative X/Y and a signed 8-bit wheel.
++// Changing this layout means the PC must remove and re-pair the device (it caches the old one).
+ uint8_t reportMap[] = {
+   0x05, 0x01,        // Generic Desktop
+   0x09, 0x02,        // Mouse
+@@ -28,6 +29,11 @@ uint8_t reportMap[] = {
+   0x26, 0xff, 0x7f,  // 32767
+   0x75, 0x10, 0x95, 0x02,
+   0x81, 0x06,        // Relative X/Y
++  0x09, 0x38,        // Wheel
++  0x15, 0x81,        // -127
++  0x25, 0x7f,        // 127
++  0x75, 0x08, 0x95, 0x01,
++  0x81, 0x06,        // Relative wheel
+   0xc0, 0xc0
+ };
+ 
+@@ -56,10 +62,11 @@ LinkCallbacks linkCallbacks;
+ ReportCallbacks reportCallbacks;
+ BLESecurity security;
+ 
+-bool sendReport(uint8_t buttons, int16_t x, int16_t y) {
++bool sendReport(uint8_t buttons, int16_t x, int16_t y, int8_t wheel = 0) {
+   const uint16_t ux = x, uy = y;
+   uint8_t buf[] = {buttons, static_cast<uint8_t>(ux), static_cast<uint8_t>(ux >> 8),
+-                    static_cast<uint8_t>(uy), static_cast<uint8_t>(uy >> 8)};
++                    static_cast<uint8_t>(uy), static_cast<uint8_t>(uy >> 8),
++                    static_cast<uint8_t>(wheel)};
+   report->setValue(buf, sizeof(buf));
+   reportCallbacks.sent = false;
+   report->notify();
+@@ -81,7 +88,7 @@ void HidMouse::begin() {
+   report = hid->inputReport(1);
+   subscription = static_cast<BLE2902*>(report->getDescriptorByUUID(BLEUUID(uint16_t(0x2902))));
+   report->setCallbacks(&reportCallbacks);
+-  uint8_t neutral[5] = {};
++  uint8_t neutral[6] = {};
+   report->setValue(neutral, sizeof(neutral));
+   hid->manufacturer()->setValue("No Mouse Team");
+   hid->pnp(0x01, 0x02e5, 0x0001, 0x0100);
+@@ -104,6 +111,7 @@ void HidMouse::begin() {
+ 
+ void HidMouse::clearMotion() {
+   delta_ = Vec2();
++  wheel_ = 0;
+   historyNext_ = historyCount_ = 0;
+ }
+ 
+@@ -118,10 +126,11 @@ bool HidMouse::syncConnection() {
+   return (connection & 1) && subscription->getNotifications();
+ }
+ 
+-void HidMouse::accumulate(Vec2 delta) {
++void HidMouse::accumulate(Vec2 delta, float wheel) {
+   if (freezing_ || !(connection_ & 1)) return;
+   delta_.x = clampf(delta_.x + delta.x, -32767, 32767);
+   delta_.y = clampf(delta_.y + delta.y, -32767, 32767);
++  wheel_ = clampf(wheel_ + wheel, -127, 127);
+ }
+ 
+ void HidMouse::click(ClickButton button, uint32_t now) {
+@@ -152,15 +161,31 @@ void HidMouse::service(uint32_t now) {
+   if (buttons_ || freezing_ || now - lastReport_ < cfg::REPORT_MS) return;
+   lastReport_ = now;
+   const int16_t x = static_cast<int16_t>(delta_.x), y = static_cast<int16_t>(delta_.y);
+-  if ((x || y) && sendReport(0, x, y)) {
++  const int8_t wheel = static_cast<int8_t>(wheel_);  // whole notches; the fraction carries over
++  if ((x || y || wheel) && sendReport(0, x, y, wheel)) {
+     delta_.x -= x;
+     delta_.y -= y;
++    wheel_ -= wheel;
+     history_[historyNext_] = {now, x, y};
+     historyNext_ = (historyNext_ + 1) % HISTORY;
+     if (historyCount_ < HISTORY) ++historyCount_;
+   }
+ }
+ 
++void HidMouse::rewind(uint32_t sinceMs, uint32_t now) {
++  if (syncConnection()) {
++    int32_t x = 0, y = 0;
++    for (int i = 0; i < historyCount_; ++i) {
++      const auto& move = history_[i];
++      if (static_cast<int32_t>(move.ms - sinceMs) < 0) continue;
++      x += move.x;
++      y += move.y;
++    }
++    if (x || y) sendReport(buttons_, -clampf(x, -32767, 32767), -clampf(y, -32767, 32767));
++  }
++  stopMotion(now);
++}
++
+ void HidMouse::stopMotion(uint32_t now) {
+   clearMotion();
+   if (buttons_) clickAt_ = now - cfg::CLICK_PULSE_MS;
+diff --git a/src/hid_mouse.h b/src/hid_mouse.h
+index e921e6c..9678f38 100644
+--- a/src/hid_mouse.h
++++ b/src/hid_mouse.h
+@@ -4,21 +4,26 @@
+ class HidMouse {
+  public:
+   void begin();
+-  void accumulate(Vec2 delta);
++  void accumulate(Vec2 delta, float wheel = 0);  // wheel in notches, + = scroll up
+   void click(ClickButton button, uint32_t now);
+   void service(uint32_t now);
+   void stopMotion(uint32_t now);
++  // Undoes the cursor motion sent since `sinceMs` (millis()), then stops all motion.
++  void rewind(uint32_t sinceMs, uint32_t now);
+ 
+  private:
+   struct MotionReport {
+     uint32_t ms;
+     int16_t x, y;
+   };
+-  static constexpr int HISTORY = 1 + cfg::CLICK_LOOKBACK_MS / cfg::REPORT_MS;
++  static constexpr uint32_t LOOKBACK_MS =
++      cfg::CLICK_LOOKBACK_MS > cfg::TOGGLE_LOOKBACK_MS ? cfg::CLICK_LOOKBACK_MS : cfg::TOGGLE_LOOKBACK_MS;
++  static constexpr int HISTORY = 1 + LOOKBACK_MS / cfg::REPORT_MS;
+ 
+   void clearMotion();
+   bool syncConnection();
+   Vec2 delta_;
++  float wheel_ = 0;
+   MotionReport history_[HISTORY] = {};
+   int historyNext_ = 0, historyCount_ = 0;
+   uint32_t connection_ = 0, lastReport_ = 0, clickAt_ = 0;
+diff --git a/src/hybrid.cpp b/src/hybrid.cpp
+index b95c472..ce37f21 100644
+--- a/src/hybrid.cpp
++++ b/src/hybrid.cpp
+@@ -42,10 +42,91 @@ Vec2 HybridPointer::update(const ImuSample& sample) {
+       y = -forward * gain;
+     }
+   }
+-  return Vec2(xFilter_.filter(x, cfg::DT), yFilter_.filter(y, cfg::DT)) * cfg::POINTER_SCALE;
++  const Vec2 cursor = Vec2(xFilter_.filter(x, cfg::DT), yFilter_.filter(y, cfg::DT)) * cfg::POINTER_SCALE;
++  updateScroll(m);
++  // A forearm twist also leaks a little into swing and tilt; hold the cursor while scrolling.
++  return holdMs_ > 0 ? Vec2() : cursor;
++}
++
++namespace {
++constexpr uint32_t STEP_MS = 1000 / cfg::SAMPLE_HZ;
++}
++
++void HybridPointer::updateScroll(const MotionState& m) {
++  if (cfg::SCROLL_MODE == cfg::ScrollMode::Hold) updateHoldScroll(m);
++  else updateKnobScroll(m);
++}
++
++void HybridPointer::countDownHold() {
++  if (holdMs_ > 0) holdMs_ = holdMs_ > STEP_MS ? holdMs_ - STEP_MS : 0;
++}
++
++// Hold mode: the forearm's roll angle, from gravity's direction across the forearm (the plane
++// perpendicular to the sensor's forward axis). Gravity gives an absolute angle, so a held twist keeps
++// its value and doesn't drift; swinging and tilting barely change it.
++void HybridPointer::updateHoldScroll(const MotionState& m) {
++  scrollRate_ = 0;
++  const Vec3 f = normalized(cfg::SENSOR_FORWARD_AXIS, Vec3(1, 0, 0));
++  const Vec3 up = normalized(m.g_body);
++  const Vec3 across = up - f * dot(up, f);
++  if (norm(across) < 0.3f) {  // forearm pointing nearly straight up or down: roll is undefined
++    twistMs_ = 0;
++    scrolling_ = false;
++    countDownHold();
++    return;
++  }
++  const Vec3 a = normalized(across);
++  if (!neutralSet_) {  // first sample after calibration: the hand's roll now is "level"
++    neutral_ = a;
++    rollOffsetDeg_ = 0;
++    neutralSet_ = true;
++  }
++  // + roll = right-hand rule about the fingertips = clockwise seen from the elbow.
++  float roll = atan2f(dot(cross(neutral_, a), f), dot(neutral_, a)) / DEG2RAD - rollOffsetDeg_;
++  if (m.still && fabsf(roll) < 0.5f * cfg::SCROLL_DEADZONE_DEG) {
++    rollOffsetDeg_ += roll * clampf(cfg::DT / cfg::SCROLL_NEUTRAL_TAU_S, 0.0f, 1.0f);
++  }
++  const float limit = scrolling_ ? cfg::SCROLL_DEADZONE_DEG - cfg::SCROLL_HYSTERESIS_DEG : cfg::SCROLL_DEADZONE_DEG;
++  const bool past = fabsf(roll) > limit;
++  twistMs_ = past ? (twistMs_ < cfg::SCROLL_HOLD_START_MS ? twistMs_ + STEP_MS : twistMs_) : 0;
++  scrolling_ = twistMs_ >= cfg::SCROLL_HOLD_START_MS;
++  if (!scrolling_) {
++    countDownHold();
++    return;
++  }
++  holdMs_ = cfg::SCROLL_HOLD_MS;
++  const float excess = fmaxf(fabsf(roll) - cfg::SCROLL_DEADZONE_DEG, 0.0f);
++  const float notches = fminf(excess * cfg::SCROLL_RATE_PER_DEG, cfg::SCROLL_MAX_NOTCHES_S);
++  // Clockwise (seen from the elbow) = scroll down, like the knob mode.
++  scrollRate_ = copysignf(notches, cfg::SCROLL_INVERT ? roll : -roll);
++}
++
++// Knob mode: the forearm's spin rate about its own long axis (the sensor's forward axis, in the
++// body frame so it doesn't matter whether the forearm points level or down). It must clearly
++// dominate swing + tilt and last SCROLL_START_MS, so finger taps and ordinary pointing don't scroll.
++void HybridPointer::updateKnobScroll(const MotionState& m) {
++  const Vec3 axis = normalized(cfg::SENSOR_FORWARD_AXIS, Vec3(1, 0, 0));
++  const float twist = dot(m.gyro_dps, axis);
++  const float other = norm(m.gyro_dps - axis * twist);
++  const bool twisting = fabsf(twist) > cfg::SCROLL_DEADBAND_DPS &&
++                        fabsf(twist) > cfg::SCROLL_DOMINANCE * other;
++  twistMs_ = twisting ? (twistMs_ < cfg::SCROLL_START_MS ? twistMs_ + STEP_MS : twistMs_) : 0;
++  scrollRate_ = 0;
++  if (twistMs_ >= cfg::SCROLL_START_MS) {
++    holdMs_ = cfg::SCROLL_HOLD_MS;
++    const float notches = (fabsf(twist) - cfg::SCROLL_DEADBAND_DPS) * cfg::SCROLL_NOTCHES_PER_DEG;
++    // + twist (right-hand rule about the fingertips) = clockwise seen from the elbow = scroll down.
++    scrollRate_ = copysignf(notches, cfg::SCROLL_INVERT ? twist : -twist);
++  } else {
++    countDownHold();
++  }
+ }
+ 
+ void HybridPointer::resetPointer() {
++  scrollRate_ = 0;
++  twistMs_ = holdMs_ = 0;
++  neutralSet_ = scrolling_ = false;  // "level" is re-taken on the first sample after calibration
++  rollOffsetDeg_ = 0;
+   stroke_.reset();
+   xFilter_.reset();
+   yFilter_.reset();
+diff --git a/src/hybrid.h b/src/hybrid.h
+index 67ae511..0d3b0a4 100644
+--- a/src/hybrid.h
++++ b/src/hybrid.h
+@@ -8,8 +8,20 @@ class HybridPointer {
+   Vec2 update(const ImuSample& sample);
+   MotionFrontend& motion() { return motion_; }
+   void resetPointer();
++  // Wheel notches per second from the forearm twist (+ = scroll up), set by update().
++  float scrollRate() const { return scrollRate_; }
+ 
+  private:
++  void updateScroll(const MotionState& m);
++  void updateKnobScroll(const MotionState& m);
++  void updateHoldScroll(const MotionState& m);
++  void countDownHold();
++  float scrollRate_ = 0;
++  uint32_t twistMs_ = 0, holdMs_ = 0;
++  // Hold mode: level reference (gravity's direction across the forearm at calibration) and its slow trim.
++  bool neutralSet_ = false, scrolling_ = false;
++  Vec3 neutral_;
++  float rollOffsetDeg_ = 0;
+   MotionFrontend motion_;
+   StrokeDetector stroke_;
+   OneEuroFilter xFilter_{cfg::ONE_EURO_MINCUTOFF_HZ, cfg::ONE_EURO_BETA, cfg::ONE_EURO_DCUTOFF_HZ};
+diff --git a/src/main.cpp b/src/main.cpp
+index bab3966..18e130d 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -2,6 +2,7 @@
+ #include <Preferences.h>
+ #include <Wire.h>
+ #include "across_roll.h"
++#include "flick_toggle.h"
+ #include "hid_mouse.h"
+ #include "hybrid.h"
+ #include "teach.h"
+@@ -16,6 +17,8 @@ Mpu6050 imu;
+ HybridPointer pointer;
+ AcrossRoll clicks;
+ HidMouse mouse;
++FlickToggle toggle;
++bool mouseOn = true;  // flipped by the wrist-flick gesture
+ bool sensorReady = false, calibrated = false;
+ uint32_t calibrationSamples = 0;
+ 
+@@ -57,6 +60,7 @@ void calibrate() {
+   calibrationSamples = 0;
+   pointer.motion().calReset();
+   pointer.resetPointer();
++  toggle.reset();
+   clicks.reset();
+   teachStage = TeachStage::Idle;
+   mouse.stopMotion(millis());
+@@ -123,10 +127,21 @@ void processSample(const ImuSample& sample) {
+ 
+   const Vec2 rate = pointer.update(sample);
+   const auto now = millis();
++  uint32_t flickAgoMs = 0;
++  const bool flick = cfg::FLICK_TOGGLE && toggle.step(pointer.motion().state().gyro_dps, sample.accel_g, flickAgoMs);
+   if (teaching && found) collectTaughtTap(tap, now);
+   if (teachStage != TeachStage::Idle || teaching || saveProfile) return;
+-  if (found) mouse.click(tap.button, now);
+-  mouse.accumulate(rate * cfg::DT);
++  if (flick) {
++    mouseOn = !mouseOn;
++    // Turning off: undo the cursor jump the flick itself caused (plus a little margin).
++    if (!mouseOn) mouse.rewind(now - flickAgoMs - 50, now);
++    else mouse.stopMotion(now);
++    Serial.println(mouseOn ? "Mouse ON (flick again to turn off)" : "Mouse OFF (flick to turn on)");
++  }
++  if (!mouseOn) return;
++  // A flick's jolt can look like a tap; real taps come with the hand turning slowly.
++  if (found && toggle.recentPeakDps(cfg::CLICK_GATE_MS) <= cfg::CLICK_GATE_DPS) mouse.click(tap.button, now);
++  mouse.accumulate(rate * cfg::DT, pointer.scrollRate() * cfg::DT);
+ }
+ }  // namespace
+ 

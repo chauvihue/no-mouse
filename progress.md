@@ -14,6 +14,7 @@ The real MPU-6050 now drives the cursor at 1,000 readings a second, using the ac
 | Taps | Switched off (detection, click freeze, simulated tap jolts) until motion is right. Real sliding vibration alone sets the tap detector off. |
 | Testing | Simulator with a known true path + `npm run verify` (all checks pass). One real scripted recording (Nov 25), scored with npm run bench:real; the simulator's default sensor now copies its vibration, gyro drift and wobble. |
 | No Mouse hybrid | Optional motion model in the browser lab (the Ash branch, Dec 3–4): gyro swing → x, stroke-gated accelerometer → y. Left/right works (24/24 moves in the right direction on Dec 4). Up/down is being fixed: on the rotated mount forward = sensor −x (inferred), and a sideways-jolt gate cuts up/down wobble 6,962 → 932 px. The No Mouse firmware (`src/`) is not used yet. A second model, "No Mouse tilt" (gyro swing → x, wrist tilt → y, Dec 4), works quite a bit better on the board than the push-based y and is the better option for now. |
+| Integration firmware | Dev05d's `integration` branch (unified Bluetooth mouse firmware) runs on the team's board, with a local octal-flash fix. It has scrolling by twisting the forearm and a wrist-flick on/off toggle (Dec 4). Neither is tried live yet. |
 | Waiting on | A second recording with a 5 s still start and \~1 s pauses, so the leak learner has stops to learn from. Bluetooth already arrives at ≈1000 Hz; still to check: readings lost over a longer run, and a run on a power bank with no cable. |
 
 ## Milestones so far
@@ -63,6 +64,8 @@ The firmware (`imu_testing/imu_testing.ino`) does one job: stream every MPU-6050
 | BLE library | The core's own `BLE` library: NimBLE underneath on the S3, Bluedroid on the ESP32 | Nothing to install. NimBLE-Arduino was tried first and dropped (see What didn't work). |
 | BLE packet size | 20 readings need an MTU of 247, which the computer negotiates; with less, the board sends fewer readings per packet | The board prints `# Bluetooth: MTU …` on serial; the app flags "small packets". At MTU 23 (1 reading per packet) 1 kHz can't fit. |
 | Line format | `t,ax,ay,az,gx,gy,gz` (s, g, °/s) | Timestamps come from the sample counter, so gaps are visible. |
+
+The team's ESP32-S3 module has 32 MB octal flash and 8 MB octal PSRAM, so builds need `board_build.flash_mode = opi` and `board_build.arduino.memory_type = opi_opi`. Quad-flash builds of the integration firmware boot-loop (see Integration firmware under Tests and results).
 
 **No Mouse firmware** (`src/`, PlatformIO env `no_mouse`, the Ash branch, Dec 3). A second firmware runs the "hybrid" motion method on the board and acts as a Bluetooth HID mouse.
 
@@ -293,6 +296,68 @@ The Ash branch analysed a free session and added a second motion model whose y d
 - `npm run bench:hybrid -- '{"motionModel":"hybrid-tilt"}'` scores it.
 - Live, on the board: it "works quite a bit better" than the push-based y. At the same gain per degree, tilt feels stronger than the forearm swing, because the wrist tilts much more freely. Suggested starting point: tilt gains about half (10 / 30 px/°).
 
+### Integration firmware: scrolling and the on/off flick (Dec 4)
+
+**Integration firmware on the team's board.** Dev05d's `integration` branch (origin/integration at 05c07f0: the unified ESP32 Bluetooth mouse firmware with Hue's across-roll clicks, Ash's tilt tracker and Madgwick fusion) was checked out as a separate git worktree, `../no-mouse-integration`, so the Ash folder stays as it is.
+
+- The first flash boot-looped with `assert failed: do_core_init startup.c:328 (flash_ret == ESP_OK)`.
+- esptool showed the board has 32 MB octal flash (flash type in eFuse: octal) and 8 MB octal PSRAM (AP_1v8), not the 8 MB quad flash the generic `esp32-s3-devkitc-1` definition assumes.
+- Fix in `[env:esp32s3]`: `board_build.flash_mode = opi` and `board_build.arduino.memory_type = opi_opi`. It then boots, calibrates and advertises "No Mouse Integration".
+- imu\_testing (Arduino core 3.3.13) boots with the generic definition anyway; the integration branch's `espressif32 @ 7.1.3` does not.
+- Dev's `integration` branch does not have this fix yet. It is on the Ash branch with the rest of these changes, in `firmware/integration_additions/` (see below).
+
+**Where these changes live (Dec 12).** Merging `integration` into Ash is not possible: integration deletes the lab, `algorithms/`, `data/` and `website/`, and both branches have a different root `src/`. So Ash's additions are on the Ash branch in `firmware/integration_additions/`. The folder holds the new `flick_toggle.cpp/.h`, `integration_changes.patch` (the edits to Dev's files) and a README with how to apply them. On a clean `05c07f0`, the patch plus the two files reproduce the flashed firmware file for file. Dev's `integration` branch is unchanged.
+
+**Faster left/right.** Swing gains `GYRO_GAIN_MIN` / `GYRO_GAIN_MAX` 20–60 → 30–90 counts per degree (1.5×), at the user's request.
+
+**Scrolling by twisting the forearm.**
+
+- The Bluetooth HID report gained a signed 8-bit wheel (the report is now 6 bytes), so Windows must remove and re-pair the device.
+- Scroll comes from the spin about the sensor's forward axis (`SENSOR_FORWARD_AXIS`, body frame, so the forearm's pitch doesn't matter).
+- Rate = (\|twist\| − 25 °/s) × 0.08 wheel notches per degree, so a quick 90° twist is about 5–7 notches; fractions carry over.
+- The twist must be more than 1.5× the rest of the rotation and last 40 ms (to ignore finger taps). The cursor is held still while scrolling and for 200 ms after.
+- Clockwise seen from the elbow = scroll down; `SCROLL_INVERT` flips it. Settings `SCROLL_*` in `config.h`.
+- Not yet tried live: the direction and whether taps cause stray scrolling are unchecked.
+
+**Hold-to-scroll (replaces the knob as the default, `SCROLL_MODE = ScrollMode::Hold`; the knob stays as an option).** At the user's request: twist past a dead zone and hold it, and it keeps scrolling, faster the further you twist.
+
+- The twist angle comes from gravity's direction across the forearm (the plane perpendicular to `SENSOR_FORWARD_AXIS`), so a held twist doesn't drift and swinging or tilting barely changes it. Level = the hand's roll at calibration, re-learned slowly (10 s) while the hand is still and within 10° of level. No roll is measured when the forearm points nearly straight up or down.
+- Roll measured on `toggle_take01`: pointing ≤ 9°, taps ≤ 11°, typing ≤ 14°, the flick briefly ~20°; the scroll twists reached 48° one way and 100° the other. Shaking crossed 20° for at most 279 ms at a time. Reaching (−52°) and touching the face (±80°) roll a lot.
+- Settings: dead zone 20° (stops below 15°), held 300 ms before scrolling starts, (angle − 20°) × 0.25 notches/s per degree (45° ≈ 6 notches/s), top speed 30 notches/s.
+- Simulated on the recording: no scrolling during taps, typing, shaking, the flicks, the desk rest or the pointing steps; 4 notches in the 20 s free-pointing step (two held twists of −40° and +24° to +31°); reaching and face-touching do scroll (flick the mouse off for those). Flashed; not yet tried live.
+
+**On/off gesture: guided recording.**
+
+- New lab guided script "On/off gesture" (`toggle` v1 in `simulation/src/ui/guide.ts`, new step kind `gesture`, purple panel, 1200 Hz beep).
+- 10 gestures from rest (2.5 s window, 3 s pause), 6 gestures right after 3 s of pointing, then 8 everyday motions without it (pan 20 s, taps 10 s, scroll 10 s, desk 5 s, reach 6 s, face 5 s, shake 5 s, type 8 s). 59 steps, 204 s.
+- Recorded `data/toggle_take01_2026-12-04_03-23-48.csv` (1 kHz, sensor upside down, forward = −x).
+
+**What the gesture looks like.** A quick wrist flick that snaps back, about the sensor's y (side) axis: about −300 °/s for ~80 ms, then about +450 °/s for ~100 ms, both within ~0.3 s. The jolt is 2.7–5.3 g and the net rotation is about 0°. For comparison: pointing stayed under ~265 °/s, shaking reached 817 °/s but for seconds at a time, and scroll twists peaked at 472 °/s about the x axis.
+
+**Detector.** It looks for two opposite "lobes" of rotation about sensor y:
+
+- Each lobe is ≥ 200 °/s (a lobe ends below 60 °/s) and the bigger one is ≥ 250 °/s.
+- Same-way pieces within 150 ms are merged (a bounce can split one stroke).
+- The gap between lobes is ≤ 260 ms and the whole flick ≤ 500 ms.
+- In the 200 ms before, \|gyro\| ≤ 300 °/s.
+- After an 80 ms settle, 150 ms with \|gyro\| ≤ 180 °/s (rejects shaking).
+- Jolt ≥ 2.2 g. At most one toggle per second.
+
+**Results (offline).**
+
+- First version: 13/16. Misses: a bounce split the return stroke; an overshoot after the flick.
+- With merging and the 80 ms settle skip: 16/16 found, 0 false triggers in the everyday section. Looser settings in a sweep still gave 14–16/16 with 0 false.
+- On 27 min of older recordings (clicks, panning, free sessions): one false trigger, in the Nov 27 clicks v2 take during a slide (team mount, so a different physical axis; 1.85 g). The 2.2 g jolt rule removes it, leaving 0 in 27 min.
+- Median delay is 521 ms after the flick starts (it waits for the calm after).
+
+**In the firmware.** `src/flick_toggle.cpp/.h` (settings `FLICK_*` in `config.h`).
+
+- The mouse starts ON. Each flick toggles it and prints "Mouse ON/OFF" on serial.
+- Turning off undoes the cursor motion sent since the flick began (motion history extended to 800 ms, `TOGGLE_LOOKBACK_MS`).
+- Clicks are dropped if \|gyro\| exceeded 300 °/s in the last 300 ms, because the flick's jolt looks like a tap (real taps stayed under ~100 °/s).
+- There is no desktop C++ compiler on this PC, so the C++ was checked with a line-for-line Python mirror: identical detections to the tested detector on 3 recordings.
+- Flashed; boots and calibrates. Not yet tried live.
+
 ## What didn't work
 
 Most failures came from one of three things: shared I2C traffic, a buffer too small for 1 kHz, or a filter that can't tell tilt from motion. Newest first.
@@ -357,6 +422,13 @@ New from the No Mouse tilt model (Dec 4):
 - [ ] Consider a combined model (tilt + push) only if tilt alone feels limiting.
 - [ ] Neither No Mouse lab model (hybrid, tilt) is in the `src/` firmware yet.
 
+New from the integration firmware (Dec 4):
+
+- [ ] Try scrolling and the flick live: scroll direction; stray scroll from taps; flick misses or false toggles in real use.
+- [ ] Record a second toggle take to test the detector on data it was not tuned on.
+- [ ] Get the octal flash fix and the scroll/flick changes into Dev's integration branch. They are ready to apply from `firmware/integration_additions/` on Ash.
+- [ ] The board currently holds the integration firmware, so imu\_testing must be re-flashed before using the lab.
+
 New from the Bluetooth stream (Dec 1):
 
 - [x] First run on the board: flash, Connect Bluetooth in Chrome or Edge, readings arrive (Dec 2).
@@ -388,6 +460,10 @@ Every step gets a row here, newest first, with what changed and what the numbers
 
 | Date | Change | Why / result |
 | --- | --- | --- |
+| Dec 12 | Ash's integration-firmware changes saved on the Ash branch in `firmware/integration_additions/`: new `flick_toggle` files, `integration_changes.patch` and a README. | Integration can't be merged into Ash (it deletes the lab and data). The patch applies cleanly to `05c07f0` and reproduces the flashed firmware file for file. Dev's branch is untouched. |
+| Dec 4 | Hold-to-scroll: forearm roll angle from gravity, 20° dead zone, held 300 ms, 0.25 notches/s per degree past it (max 30); knob mode kept as an option. | Simulated on `toggle_take01`: no scroll from taps, typing, shaking or flicks; 4 notches from two held twists while pointing; reaching and face-touching scroll. Flashed, not yet tried live. |
+| Dec 4 | On/off flick: guided `toggle` script, `toggle_take01` recording, detector, firmware `flick_toggle`, rewind on off, click gate. | 16/16, 0 false; 0 false in 27 min of other recordings after the 2.2 g jolt rule (was 1); 521 ms median delay; Python mirror identical; flashed, not yet tried live. |
+| Dec 4 | Integration firmware flashed on the team's board via a worktree; octal flash fix; scrolling by forearm twist (8-bit wheel, re-pair needed); swing gains 20–60 → 30–90. | Boot loop → boots and calibrates; scrolling not yet tried live; changes kept local at first (saved on Ash on Dec 12, row above). |
 | Dec 4 | The Ash branch: new motion model "No Mouse tilt" (`'hybrid-tilt'` in `algorithms/motion/hybrid.ts`, commit 2baa4be): x from the gyro swing, y from the wrist tilt rate, `hybTilt*` settings (3 °/s deadband, 20–60 px/°, up/down switch), accelerometer stroke detector off. Analysed the 62 s free session `imu_session_2026-12-04T06-41-13-060Z.csv`. | The hybrid's bench output is byte-identical. Free session, 24 up/down strokes: 15 right way, 5 wrong way, 4 with the hand still; gentle pushes were cut off early (41 strokes ended on speed below 0.03 m/s at 74–75 ms; 14 ended on "hand still" mid-push). Longer stroke time, lower end speed, longer settle, slowing-only end (right 16 → 20 but wrong 5 → 7) and a vector stillness check (much worse) were all dropped. Tilt sign checked against gravity (correlation −0.72, −0.47). Nov 27 sideways slides: y ±22–50 px with tilt, hundreds with pushes. On the board it works quite a bit better than push-based y; suggested start: gains 10 / 30 px/°. |
 | Dec 4 | The Ash branch: two guided panning v1 takes with the sensor on a rotated mount (take 01 by mistake with the stroke tracker). Hybrid: sideways-jolt gate (`hybImpactG` 0.3 g, on), forward-axis dropdown under 5d, forward axis and motion model remembered by the browser (`prefs.ts`), forward axis named in recording headers. imu\_testing pinned to pioarduino 55.03.313 (Arduino core 3.3.13). | Take 02 replays exactly (correlation 1.00). Left/right 24/24; up/down pinned at the top edge 48 of 105 s, because this mount is rotated 90°: forward = −x. Up/down wobble on sideways moves 28,280 (+x) → 6,962 (−x) → 932 px (−x + gate); still-step drift 1,939 → 600 px; Nov 25 quick sideways y 1,410 → 0 px, quick forward/back −11%. Lower rotation gate, higher push threshold, tilt gate, all-direction impact gate and rotated axes were worse. The core 3.3.13 pin fixes the build: core 2.x lacks `requestConnParams`, core 4.0 removed `BLEDevice.h`. |
 | Dec 3 | The Ash branch: No Mouse firmware (`src/`, env `no_mouse`) fixed for the team's board. Hybrid method ported to the lab as a motion model (5d sliders) with `npm run bench:hybrid`. Forward axis +x → +y; runaway guards (gravity re-learned while moving, timeout needs still, optional tilt start gate). | Firmware runs as a Bluetooth HID mouse but is not used for now. Other models' outputs identical (verify, bench:real, bench:moves, bench:pan, analyze:clicks). Nov 25 forward/back y 179 / 366 → 14,163 / 6,019 px; Nov 27 wrist-rock steps 7,400 / 40,000 → 260 / 770 px. |
