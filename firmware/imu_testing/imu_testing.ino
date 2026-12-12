@@ -263,7 +263,7 @@ void reportBleLink() {
 bool olderThan(uint32_t then, uint32_t now, uint32_t ms) {
   return (int32_t)(now - then) > (int32_t)ms;
 }
-
+ 
 // Disconnects a computer that is no longer using the link (see the top of the
 // file), so the board advertises again and can be found.
 void dropIdleBleLink() {
