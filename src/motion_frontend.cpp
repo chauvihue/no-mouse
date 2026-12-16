@@ -1,7 +1,14 @@
 #include "motion_frontend.h"
 
+namespace {
+constexpr int CAL_HALF = cfg::BOOT_CAL_MS * cfg::SAMPLE_HZ / 2000;
+
+Vec3 minOf(const Vec3& a, const Vec3& b) { return Vec3(fminf(a.x, b.x), fminf(a.y, b.y), fminf(a.z, b.z)); }
+Vec3 maxOf(const Vec3& a, const Vec3& b) { return Vec3(fmaxf(a.x, b.x), fmaxf(a.y, b.y), fmaxf(a.z, b.z)); }
+}  // namespace
+
 void MotionFrontend::calReset() {
-  calAcc_ = Vec3();
+  calAcc_ = calAccHalf_ = Vec3();
   calGyr_ = Vec3();
   calGyrMin_ = Vec3(1e9f, 1e9f, 1e9f);
   calGyrMax_ = Vec3(-1e9f, -1e9f, -1e9f);
@@ -12,18 +19,21 @@ void MotionFrontend::calAdd(const ImuSample& s) {
   calAcc_ = calAcc_ + s.accel_g;
   calGyr_ = calGyr_ + s.gyro_dps;
   // per-axis min/max: a large spread means the hand moved during calibration
-  const Vec3& g = s.gyro_dps;
-  calGyrMin_ = Vec3(fminf(calGyrMin_.x, g.x), fminf(calGyrMin_.y, g.y), fminf(calGyrMin_.z, g.z));
-  calGyrMax_ = Vec3(fmaxf(calGyrMax_.x, g.x), fmaxf(calGyrMax_.y, g.y), fmaxf(calGyrMax_.z, g.z));
+  calGyrMin_ = minOf(calGyrMin_, s.gyro_dps);
+  calGyrMax_ = maxOf(calGyrMax_, s.gyro_dps);
   calN_++;
+  if (calN_ == CAL_HALF) calAccHalf_ = calAcc_;
 }
 
 bool MotionFrontend::calFinish() {
-  if (calN_ < 50) return false;
+  if (calN_ <= CAL_HALF) return false;
   Vec3 meanGyr = calGyr_ * (1.0f / calN_);
   Vec3 spread = calGyrMax_ - calGyrMin_;
   float maxSpread = fmaxf(fmaxf(spread.x, spread.y), spread.z);
   if (maxSpread > cfg::BOOT_CAL_MAX_GYRO_SPREAD_DPS) return false;
+  // A hand tilting at a constant rate passes the spread check and its rate would be taken for the bias.
+  const Vec3 shift = (calAcc_ - calAccHalf_) * (1.0f / (calN_ - CAL_HALF)) - calAccHalf_ * (1.0f / CAL_HALF);
+  if (norm(shift) > cfg::BOOT_CAL_MAX_TILT_G) return false;
 
   gyroBias_ = meanGyr;
   gBody_ = calAcc_ * (1.0f / calN_);
@@ -31,11 +41,12 @@ bool MotionFrontend::calFinish() {
   if (gMag_ < 0.5f || gMag_ > 1.5f) return false;  // sensor not reading ~1 g
 
   if (cfg::FUSION_MODE == cfg::FusionMode::Madgwick) orientation_.reset(gBody_);
-  fwd_ = Vec3(1, 0, 0);
+  fwd_ = cfg::SENSOR_FORWARD_AXIS;  // the fallback heading when this axis is nearly vertical
   rebuildHeading();
   winIdx_ = winFill_ = 0;
   winSum_ = winSumSq_ = 0;
   stillCount_ = cfg::STILL_HOLD;
+  quietCount_ = steadyCount_ = 0;
   aFwdLpf_ = aLeftLpf_ = 0;
   st_ = MotionState();
   st_.g_body = gBody_;
@@ -52,6 +63,21 @@ void MotionFrontend::rebuildHeading() {
     fwd_ = normalized(fwd_ - up_ * dot(fwd_, up_), fwd_);
   }
   left_ = cross(up_, fwd_);
+}
+
+bool MotionFrontend::steady(const ImuSample& s, bool calm) {
+  steadyMin_ = minOf(steadyMin_, s.gyro_dps);
+  steadyMax_ = maxOf(steadyMax_, s.gyro_dps);
+  const Vec3 spread = steadyMax_ - steadyMin_;
+  if (steadyCount_ == 0 || !calm || norm(s.accel_g - steadyAcc_) > cfg::STEADY_TILT_G ||
+      fmaxf(fmaxf(spread.x, spread.y), spread.z) > cfg::STEADY_GYRO_SPREAD_DPS) {
+    steadyAcc_ = s.accel_g;
+    steadyMin_ = steadyMax_ = s.gyro_dps;
+    steadyCount_ = 1;
+  } else if (steadyCount_ < cfg::STEADY_HOLD) {
+    ++steadyCount_;
+  }
+  return steadyCount_ >= cfg::STEADY_HOLD;
 }
 
 void MotionFrontend::update(const ImuSample& s, float dt, bool inStroke, bool settling) {
@@ -71,15 +97,26 @@ void MotionFrontend::update(const ImuSample& s, float dt, bool inStroke, bool se
   winSum_ += aMag;
   winSumSq_ += aMag * aMag;
   winIdx_ = (winIdx_ + 1) % cfg::STILL_WINDOW;
+  if (winIdx_ == 0) {
+    // Re-add the window once per lap. Rounding errors in the running sums otherwise build up while
+    // the hand moves, and can exceed STILL_VAR_G2 within an hour when |a| is close to 1 g.
+    winSum_ = winSumSq_ = 0;
+    for (float v : win_) {
+      winSum_ += v;
+      winSumSq_ += v * v;
+    }
+  }
 
   float mean = winSum_ / winFill_;
   float var = fmaxf(winSumSq_ / winFill_ - mean * mean, 0.0f);
 
-  bool candidate = fabsf(aMag - gMag_) < cfg::STILL_ACC_DEV_G &&
-                   var < cfg::STILL_VAR_G2 &&
-                   wMag < cfg::STILL_GYRO_DPS;
+  const bool calm = var < cfg::STILL_VAR_G2;
+  const bool quiet = calm && wMag < cfg::STILL_GYRO_DPS;
+  const bool candidate = quiet && fabsf(aMag - gMag_) < cfg::STILL_ACC_DEV_G;
+  quietCount_ = quiet ? (quietCount_ < cfg::STILL_NEW_POSE_HOLD ? quietCount_ + 1 : quietCount_) : 0;
   stillCount_ = candidate ? (stillCount_ < cfg::STILL_HOLD ? stillCount_ + 1 : stillCount_) : 0;
-  bool still = stillCount_ >= cfg::STILL_HOLD;
+  const bool constantRate = steady(s, calm);  // runs every sample to keep its history
+  const bool still = constantRate || stillCount_ >= cfg::STILL_HOLD || quietCount_ >= cfg::STILL_NEW_POSE_HOLD;
 
   const Vec3 wr = w * DEG2RAD;
   const bool madgwick = cfg::FUSION_MODE == cfg::FusionMode::Madgwick;

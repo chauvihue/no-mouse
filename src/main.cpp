@@ -2,6 +2,7 @@
 #include <Preferences.h>
 #include <Wire.h>
 #include "across_roll.h"
+#include "flick_toggle.h"
 #include "hid_mouse.h"
 #include "hybrid.h"
 #include "teach.h"
@@ -16,6 +17,8 @@ Mpu6050 imu;
 HybridPointer pointer;
 AcrossRoll clicks;
 HidMouse mouse;
+FlickToggle toggle;
+bool mouseOn = true;  // flipped by the wrist flick
 bool sensorReady = false, calibrated = false;
 uint32_t calibrationSamples = 0;
 
@@ -58,6 +61,7 @@ void calibrate() {
   pointer.motion().calReset();
   pointer.resetPointer();
   clicks.reset();
+  toggle.reset();
   teachStage = TeachStage::Idle;
   mouse.stopMotion(millis());
   Serial.println("Hold the sensor still until calibrated.");
@@ -123,9 +127,21 @@ void processSample(const ImuSample& sample) {
 
   const Vec2 rate = pointer.update(sample);
   const auto now = millis();
+  uint32_t flickAgoMs = 0;
+  const bool flick = cfg::FLICK_TOGGLE &&
+                     toggle.step(pointer.motion().state().gyro_dps, sample.accel_g, flickAgoMs);
   if (teaching && found) collectTaughtTap(tap, now);
   if (teachStage != TeachStage::Idle || teaching || saveProfile) return;
-  if (found) mouse.click(tap.button, now);
+  if (flick) {
+    mouseOn = !mouseOn;
+    // Turning off: undo the cursor jump the flick itself caused.
+    if (mouseOn) mouse.stopMotion(now);
+    else mouse.rewind(now - flickAgoMs - cfg::TOGGLE_MARGIN_MS, now);
+    Serial.println(mouseOn ? "Mouse ON (flick again to turn off)" : "Mouse OFF (flick to turn on)");
+  }
+  if (!mouseOn) return;
+  // A flick's jolt can look like a tap. Real taps come with the hand turning slowly.
+  if (found && toggle.recentPeakDps(cfg::CLICK_GATE_MS) <= cfg::CLICK_GATE_DPS) mouse.click(tap.button, now);
   mouse.accumulate(rate * cfg::DT);
 }
 }  // namespace
@@ -147,24 +163,37 @@ void loop() {
   handleSerial();
   mouse.service(millis());
   if (!sensorReady) {
-    sensorReady = imu.begin();
-    if (sensorReady) calibrate();
-    else {
-      Serial.println("MPU-6050 unavailable at 0x68. Check SDA on GPIO 8 and SCL on GPIO 17.");
-      delay(1000);
+    static uint32_t lastAttempt = 0;
+    if (lastAttempt && millis() - lastAttempt < 1000) {
+      delay(1);
+      return;
     }
+    sensorReady = imu.begin();
+    lastAttempt = millis();
+    if (sensorReady) calibrate();
+    else Serial.println("MPU-6050 unavailable at 0x68. Check SDA on GPIO 8 and SCL on GPIO 17.");
     return;
   }
 
-  static uint32_t lastDrain = 0;
+  static uint32_t lastDrain = 0, lastWarning = 0;
   const auto now = micros();
   if (now - lastDrain >= DRAIN_US) {
     lastDrain = now;
     const auto result = imu.drain(processSample);
     if (result != Mpu6050::Result::Ok) {
-      Serial.println("IMU readings interrupted.");
+      if (millis() - lastWarning >= 1000) {
+        lastWarning = millis();
+        Serial.println("IMU readings interrupted.");
+      }
       sensorReady = result != Mpu6050::Result::Offline;
-      calibrate();
+      // A short gap leaves the gyro bias and gravity valid, so the cursor carries on. Only the tap and
+      // flick detectors need unbroken samples. Recalibrating would stop the mouse until the hand is still.
+      if (sensorReady && calibrated) {
+        clicks.reset();
+        toggle.reset();
+      } else {
+        calibrate();
+      }
     }
     if (saveProfile) saveClickProfile();
   }

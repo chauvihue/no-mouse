@@ -14,7 +14,9 @@ pio device monitor
 
 For the connector labeled UART, use `pio run -e esp32s3_uart -t upload` and `pio device monitor -e esp32s3_uart`. The monitor runs at 115200 baud.
 
-Hold the hand still for the one-second startup calibration. Pair **No Mouse Integration** from the host's Bluetooth settings. The USB cable can be replaced by an external power source after flashing.
+The build targets the team's board, which has octal flash. For a quad-flash board, remove `board_build.arduino.memory_type` from `platformio.ini`.
+
+Hold the hand still for the one-second startup calibration. It repeats until the hand is still, and the mouse does not move before it finishes. Pair **No Mouse Integration** from the host's Bluetooth settings. The USB cable can be replaced by an external power source after flashing.
 
 ## Motion settings
 
@@ -23,6 +25,10 @@ The cursor mapping and gains follow Ash's lab at commit `4f6084c`. Mount the sen
 Madgwick is the default orientation filter. It supplies the gravity direction used to project swing and wrist tilt, with β = 0.02 while still and β = 0 during motion. Ash's lab computes its cursor with a separate gravity tracker. Set `FUSION_MODE` to `FusionMode::AshGravity` to use that tracker in firmware.
 
 The settings are in `src/config.h`. For the team +Y mount, set `SENSOR_FORWARD_AXIS` to `(0, 1, 0)`. To use Ash's earlier push-based vertical mode, set `MOTION_MODEL` to `MotionModel::Hybrid`. Rebuild and flash after changing either setting.
+
+## Turn the mouse on and off
+
+Flick the wrist up or down, let it snap straight back, then hold still for a moment. The mouse turns off and the cursor returns to where it was before the flick. The same flick turns it back on. The mouse is always on after a restart. The `FLICK_*` settings in `src/config.h` tune the gesture.
 
 ## Teach the wrist roll
 

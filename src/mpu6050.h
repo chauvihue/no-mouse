@@ -15,4 +15,6 @@ class Mpu6050 {
 
  private:
   bool restartFifo();
+  Result recover();
+  uint32_t lastFrame_ = 0;
 };

@@ -4,6 +4,7 @@
 #include <BLEHIDDevice.h>
 #include <BLESecurity.h>
 #include <atomic>
+#include <cstring>
 #include "hid_mouse.h"
 
 namespace {
@@ -33,14 +34,47 @@ uint8_t reportMap[] = {
 
 BLECharacteristic* report = nullptr;
 BLE2902* subscription = nullptr;
+BLEServer* server = nullptr;
+esp_bd_addr_t peer = {};
 std::atomic<uint32_t> linkState{0};  // low bit = connected, upper bits identify the link
 
 class LinkCallbacks : public BLEServerCallbacks {
+  void onConnect(BLEServer*, esp_ble_gatts_cb_param_t* param) override {
+    memcpy(peer, param->connect.remote_bda, sizeof(peer));
+  }
   void onConnect(BLEServer*) override { linkState = (linkState.load() + 2) | 1; }
   void onDisconnect(BLEServer*) override {
     linkState = (linkState.load() + 2) & ~1u;
     subscription->setNotifications(false);
     BLEDevice::startAdvertising();
+  }
+};
+
+bool fallbackLink = false;
+
+void requestLink(uint16_t slowest) {
+  server->updateConnParams(peer, cfg::LINK_INTERVAL, slowest, 0, cfg::LINK_TIMEOUT);
+}
+
+void onGapEvent(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t* param) {
+  if (event != ESP_GAP_BLE_UPDATE_CONN_PARAMS_EVT || fallbackLink) return;
+  if (param->update_conn_params.status == ESP_BT_STATUS_SUCCESS) return;
+  fallbackLink = true;
+  requestLink(cfg::LINK_INTERVAL_FALLBACK);
+}
+
+// A bonded host subscribes once and expects the device to remember it, so many hosts don't write the
+// subscription again when they reconnect. Restore it as soon as the link is encrypted.
+class BondCallbacks : public BLESecurityCallbacks {
+  uint32_t onPassKeyRequest() override { return 0; }
+  void onPassKeyNotify(uint32_t) override {}
+  bool onSecurityRequest() override { return true; }
+  bool onConfirmPIN(uint32_t) override { return true; }
+  void onAuthenticationComplete(esp_ble_auth_cmpl_t result) override {
+    if (!result.success) return;
+    subscription->setNotifications(true);
+    fallbackLink = false;
+    requestLink(cfg::LINK_INTERVAL);
   }
 };
 
@@ -53,6 +87,7 @@ class ReportCallbacks : public BLECharacteristicCallbacks {
 };
 
 LinkCallbacks linkCallbacks;
+BondCallbacks bondCallbacks;
 ReportCallbacks reportCallbacks;
 BLESecurity security;
 
@@ -70,12 +105,14 @@ bool sendReport(uint8_t buttons, int16_t x, int16_t y) {
 void HidMouse::begin() {
   BLEDevice::init(cfg::BLE_NAME);
   BLEDevice::setEncryptionLevel(ESP_BLE_SEC_ENCRYPT_NO_MITM);
+  BLEDevice::setSecurityCallbacks(&bondCallbacks);
+  BLEDevice::setCustomGapHandler(onGapEvent);
   security.setAuthenticationMode(ESP_LE_AUTH_BOND);
   security.setCapability(ESP_IO_CAP_NONE);
   security.setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
   security.setRespEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
 
-  auto* server = BLEDevice::createServer();
+  server = BLEDevice::createServer();
   server->setCallbacks(&linkCallbacks);
   auto* hid = new BLEHIDDevice(server);
   report = hid->inputReport(1);
@@ -104,6 +141,7 @@ void HidMouse::begin() {
 
 void HidMouse::clearMotion() {
   delta_ = Vec2();
+  samples_ = 0;
   historyNext_ = historyCount_ = 0;
 }
 
@@ -111,7 +149,8 @@ bool HidMouse::syncConnection() {
   const uint32_t connection = linkState.load();
   if (connection != connection_) {
     connection_ = connection;
-    buttons_ = 0;
+    buttons_ = pending_ = 0;
+    rewindX_ = rewindY_ = 0;
     freezing_ = false;
     clearMotion();
   }
@@ -120,26 +159,52 @@ bool HidMouse::syncConnection() {
 
 void HidMouse::accumulate(Vec2 delta) {
   if (freezing_ || !(connection_ & 1)) return;
+  ++samples_;
   delta_.x = clampf(delta_.x + delta.x, -32767, 32767);
   delta_.y = clampf(delta_.y + delta.y, -32767, 32767);
 }
 
-void HidMouse::click(ClickButton button, uint32_t now) {
-  if (!syncConnection() || buttons_) return;
+// Queues a move that cancels everything sent since `sinceMs`.
+void HidMouse::setRewind(uint32_t sinceMs) {
   int32_t x = 0, y = 0;
   for (int i = 0; i < historyCount_; ++i) {
     const auto& move = history_[i];
-    if (now - move.ms > cfg::CLICK_LOOKBACK_MS) continue;
+    if (static_cast<int32_t>(move.ms - sinceMs) < 0) continue;
     x += move.x;
     y += move.y;
   }
+  rewindX_ = -clampf(x, -32767, 32767);
+  rewindY_ = -clampf(y, -32767, 32767);
+}
+
+void HidMouse::click(ClickButton button, uint32_t now) {
+  if (!syncConnection() || buttons_ || pending_) return;
+  // Rewind the relative reports sent between the tap and classification.
+  setRewind(now - cfg::CLICK_LOOKBACK_MS);
   clearMotion();
   clickAt_ = now;
   freezing_ = true;
-  // Rewind the relative reports sent between the tap and classification.
-  if (x || y) sendReport(0, -clampf(x, -32767, 32767), -clampf(y, -32767, 32767));
-  const auto mask = static_cast<uint8_t>(button);
-  if (sendReport(mask, 0, 0)) buttons_ = mask;
+  pending_ = static_cast<uint8_t>(button);
+  sendClick(now);
+}
+
+// Sends the rewind, then the press if there is one. A congested link refuses reports, so service()
+// calls this again.
+void HidMouse::sendClick(uint32_t now) {
+  if (now - clickAt_ > cfg::CLICK_RETRY_MS) {
+    pending_ = 0;
+    rewindX_ = rewindY_ = 0;
+    return;
+  }
+  if (rewindX_ || rewindY_) {
+    if (!sendReport(0, rewindX_, rewindY_)) return;
+    rewindX_ = rewindY_ = 0;
+  }
+  if (!pending_) return;
+  if (!sendReport(pending_, 0, 0)) return;
+  buttons_ = pending_;
+  pending_ = 0;
+  clickAt_ = now;
 }
 
 void HidMouse::service(uint32_t now) {
@@ -147,10 +212,12 @@ void HidMouse::service(uint32_t now) {
     clearMotion();
     return;
   }
+  sendClick(now);
   if (buttons_ && now - clickAt_ >= cfg::CLICK_PULSE_MS && sendReport(0, 0, 0)) buttons_ = 0;
-  if (freezing_ && now - clickAt_ >= cfg::CLICK_FREEZE_MS) freezing_ = false;
-  if (buttons_ || freezing_ || now - lastReport_ < cfg::REPORT_MS) return;
-  lastReport_ = now;
+  if (freezing_ && !pending_ && now - clickAt_ >= cfg::CLICK_FREEZE_MS) freezing_ = false;
+  // Pace reports by sensor samples, not by the clock, so each one carries the same amount of motion.
+  if (buttons_ || freezing_ || samples_ < cfg::REPORT_MS * cfg::SAMPLE_HZ / 1000) return;
+  samples_ = 0;
   const int16_t x = static_cast<int16_t>(delta_.x), y = static_cast<int16_t>(delta_.y);
   if ((x || y) && sendReport(0, x, y)) {
     delta_.x -= x;
@@ -161,7 +228,18 @@ void HidMouse::service(uint32_t now) {
   }
 }
 
+void HidMouse::rewind(uint32_t sinceMs, uint32_t now) {
+  syncConnection();
+  setRewind(sinceMs);
+  clearMotion();
+  pending_ = 0;
+  clickAt_ = buttons_ ? now - cfg::CLICK_PULSE_MS : now;  // release a held button, or start the retry window
+  sendClick(now);
+}
+
 void HidMouse::stopMotion(uint32_t now) {
   clearMotion();
+  pending_ = 0;
+  rewindX_ = rewindY_ = 0;
   if (buttons_) clickAt_ = now - cfg::CLICK_PULSE_MS;
 }

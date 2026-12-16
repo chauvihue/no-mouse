@@ -38,7 +38,7 @@ class MotionFrontend {
   void rebuildHeading();
 
   // calibration accumulators
-  Vec3 calAcc_, calGyr_;
+  Vec3 calAcc_, calGyr_, calAccHalf_;
   Vec3 calGyrMin_, calGyrMax_;
   int calN_ = 0;
 
@@ -52,7 +52,12 @@ class MotionFrontend {
   float win_[cfg::STILL_WINDOW] = {0};
   int winIdx_ = 0, winFill_ = 0;
   float winSum_ = 0, winSumSq_ = 0;
-  int stillCount_ = 0;
+  int stillCount_ = 0, quietCount_ = 0;
+
+  // steadiness: raw readings since the rate or gravity last changed
+  bool steady(const ImuSample& s, bool calm);
+  int steadyCount_ = 0;
+  Vec3 steadyAcc_, steadyMin_, steadyMax_;
 
   float aFwdLpf_ = 0, aLeftLpf_ = 0;
   MotionState st_;

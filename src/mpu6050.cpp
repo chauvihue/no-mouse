@@ -60,25 +60,34 @@ bool Mpu6050::begin() {
         writeRegister(REG_ACCEL_CONFIG, 0x10) && // +/-8 g
         writeRegister(REG_FIFO_EN, 0x78))) return false;
   delay(100);
+  lastFrame_ = millis();
   return restartFifo();
+}
+
+// After a failed read: a short gap if samples were arriving until now, otherwise the sensor needs begin().
+Mpu6050::Result Mpu6050::recover() {
+  return restartFifo() && millis() - lastFrame_ < cfg::IMU_STALL_MS ? Result::Gap : Result::Offline;
 }
 
 Mpu6050::Result Mpu6050::drain(void (*consume)(const ImuSample&)) {
   uint8_t countBytes[2];
   if (!readRegisters(REG_FIFO_COUNT, countBytes, sizeof(countBytes))) {
-    return restartFifo() ? Result::Gap : Result::Offline;
+    return recover();
   }
   const int count = (countBytes[0] << 8) | countBytes[1];
   if (count > FIFO_FULL_ALIGNED) return restartFifo() ? Result::Gap : Result::Offline;
+
+  // A sensor that lost power answers again but sleeps with its FIFO off, so the count stays at zero.
+  if (count < FRAME_BYTES) return millis() - lastFrame_ < cfg::IMU_STALL_MS ? Result::Ok : Result::Offline;
 
   uint8_t buf[FRAMES_PER_READ * FRAME_BYTES];
   for (int frames = count / FRAME_BYTES; frames > 0;) {
     const int n = min(frames, FRAMES_PER_READ);
     if (!readRegisters(REG_FIFO_DATA, buf, n * FRAME_BYTES)) {
-      return restartFifo() ? Result::Gap : Result::Offline;
+      return recover();
     }
     for (int i = 0; i < n; ++i) {
-      if (repeatedWord(buf + i * FRAME_BYTES)) return restartFifo() ? Result::Gap : Result::Offline;
+      if (repeatedWord(buf + i * FRAME_BYTES)) return recover();
     }
     for (int i = 0; i < n; ++i) {
       const uint8_t* f = buf + i * FRAME_BYTES;
@@ -86,6 +95,7 @@ Mpu6050::Result Mpu6050::drain(void (*consume)(const ImuSample&)) {
       const Vec3 gyro(readWord(f + 6), readWord(f + 8), readWord(f + 10));
       consume({accel * (1.0f / 4096.0f), gyro * (1.0f / 32.8f)});
     }
+    lastFrame_ = millis();
     frames -= n;
   }
   return Result::Ok;
