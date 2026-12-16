@@ -16,7 +16,7 @@ For the connector labeled UART, use `pio run -e esp32s3_uart -t upload` and `pio
 
 The build targets the team's board, which has octal flash. For a quad-flash board, remove `board_build.arduino.memory_type` from `platformio.ini`.
 
-Hold the hand still for the one-second startup calibration. It repeats until the hand is still, and the mouse does not move before it finishes. Pair **No Mouse Integration** from the host's Bluetooth settings. The USB cable can be replaced by an external power source after flashing.
+Hold the hand still for the one-second startup calibration. It repeats until the hand is still, and the mouse does not move before it finishes. Pair **No Mouse Integration** from the host's Bluetooth settings. If it was paired before the scroll wheel was added, remove it and pair it again, because hosts remember the old layout without a wheel. The USB cable can be replaced by an external power source after flashing.
 
 ## Motion settings
 
@@ -28,7 +28,15 @@ The settings are in `src/config.h`. For the team +Y mount, set `SENSOR_FORWARD_A
 
 ## Turn the mouse on and off
 
-Flick the wrist up or down, let it snap straight back, then hold still for a moment. The mouse turns off and the cursor returns to where it was before the flick. The same flick turns it back on. The mouse is always on after a restart. The `FLICK_*` settings in `src/config.h` tune the gesture.
+Flick the wrist up or down, let it snap straight back, then hold still until the mouse responds. The mouse turns off and the cursor returns to where it was before the flick. The same flick turns it back on. It accepts about one flick per second. The mouse is always on after a restart. The `FLICK_*` settings in `src/config.h` tune the gesture.
+
+## Scroll
+
+Twist the forearm more than 20 degrees and hold it. Scrolling starts after 0.3 seconds and gets faster the further you twist. Clockwise, seen from the elbow, scrolls down. The cursor holds still while scrolling. Reaching for something or touching your face can also scroll, so turn the mouse off first.
+
+Level is the hand's roll at calibration. If the page scrolls while the hand is level, hold still for five seconds or turn the mouse off and on to set a new level.
+
+The `SCROLL_*` settings in `src/config.h` change the speed, angle and direction. Set `SCROLL_MODE` to `ScrollMode::Knob` to make the speed follow how fast you twist instead.
 
 ## Teach the wrist roll
 

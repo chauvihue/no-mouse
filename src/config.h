@@ -63,8 +63,9 @@ constexpr float ACC_GAIN_MIN = 8000.0f;
 constexpr float ACC_GAIN_MAX = 25000.0f;
 constexpr float ACC_GAIN_SLOPE = 30000.0f;
 constexpr float GYRO_DEADBAND_DPS = 3.0f;
-constexpr float GYRO_GAIN_MIN = 20.0f;
-constexpr float GYRO_GAIN_MAX = 60.0f;
+// Left/right (swing) speed: cursor counts per degree of swing, slow..fast.
+constexpr float GYRO_GAIN_MIN = 30.0f;
+constexpr float GYRO_GAIN_MAX = 90.0f;
 constexpr float GYRO_GAIN_SLOPE = 0.4f;
 constexpr float TILT_DEADBAND_DPS = 3.0f;
 constexpr float TILT_GAIN_MIN = 20.0f;
@@ -75,6 +76,27 @@ constexpr float ONE_EURO_MINCUTOFF_HZ = 2.0f;
 constexpr float ONE_EURO_BETA = 0.005f;
 constexpr float ONE_EURO_DCUTOFF_HZ = 1.0f;
 constexpr float POINTER_SCALE = 0.5f;
+
+// Scrolling: twist the forearm (roll about SENSOR_FORWARD_AXIS). The cursor holds still while scrolling.
+//   Hold: twist past SCROLL_DEADZONE_DEG and hold; it scrolls faster the further you twist.
+//   Knob: speed follows how fast you twist, and stops when you stop twisting.
+enum class ScrollMode { Hold, Knob };
+constexpr ScrollMode SCROLL_MODE = ScrollMode::Hold;
+constexpr bool SCROLL_INVERT = false;             // true if twisting scrolls the wrong way
+constexpr uint32_t SCROLL_FREEZE_MS = 200;        // the cursor stays frozen this long after a scroll
+// Hold mode. The angle comes from gravity, so it doesn't drift. Pointing, taps and typing roll 14 deg at most.
+constexpr float SCROLL_DEADZONE_DEG = 20.0f;      // twists smaller than this do nothing
+constexpr float SCROLL_HYSTERESIS_DEG = 5.0f;     // once scrolling, stops below deadzone - this
+constexpr uint32_t SCROLL_HOLD_START_MS = 300;    // twist held this long first (ignores shaking)
+constexpr float SCROLL_RATE_PER_DEG = 0.25f;      // notches/s per degree past the deadzone (45 deg -> ~6/s)
+constexpr float SCROLL_MAX_NOTCHES_S = 30.0f;     // top speed
+constexpr float SCROLL_LEVEL_TAU_S = 10.0f;       // how slowly "level" follows a still, level hand
+constexpr uint32_t SCROLL_RELEVEL_MS = 5000;      // a twist held perfectly still this long is the new "level"
+// Knob mode: notches/s = (twist rate - deadband) * SCROLL_NOTCHES_PER_DEG.
+constexpr float SCROLL_DEADBAND_DPS = 25.0f;      // slower twists do nothing
+constexpr float SCROLL_NOTCHES_PER_DEG = 0.08f;   // scroll speed
+constexpr float SCROLL_DOMINANCE = 1.5f;          // twist must beat swing+tilt by this factor
+constexpr uint32_t SCROLL_KNOB_START_MS = 40;     // twist must last this long (ignores finger taps)
 
 // Mouse on/off: a quick wrist flick that snaps back (see flick_toggle.h). Tuned by Ash on toggle_take01.
 constexpr bool FLICK_TOGGLE = true;

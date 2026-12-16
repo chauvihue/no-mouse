@@ -8,7 +8,8 @@
 #include "hid_mouse.h"
 
 namespace {
-// One report with two buttons and signed 16-bit relative X/Y.
+// One report with two buttons, signed 16-bit relative X/Y and a signed 8-bit wheel.
+// Hosts cache this layout, so after changing it the device must be removed and paired again.
 uint8_t reportMap[] = {
   0x05, 0x01,        // Generic Desktop
   0x09, 0x02,        // Mouse
@@ -29,6 +30,11 @@ uint8_t reportMap[] = {
   0x26, 0xff, 0x7f,  // 32767
   0x75, 0x10, 0x95, 0x02,
   0x81, 0x06,        // Relative X/Y
+  0x09, 0x38,        // Wheel
+  0x15, 0x81,        // -127
+  0x25, 0x7f,        // 127
+  0x75, 0x08, 0x95, 0x01,
+  0x81, 0x06,        // Relative wheel
   0xc0, 0xc0
 };
 
@@ -91,10 +97,11 @@ BondCallbacks bondCallbacks;
 ReportCallbacks reportCallbacks;
 BLESecurity security;
 
-bool sendReport(uint8_t buttons, int16_t x, int16_t y) {
+bool sendReport(uint8_t buttons, int16_t x, int16_t y, int8_t wheel = 0) {
   const uint16_t ux = x, uy = y;
   uint8_t buf[] = {buttons, static_cast<uint8_t>(ux), static_cast<uint8_t>(ux >> 8),
-                    static_cast<uint8_t>(uy), static_cast<uint8_t>(uy >> 8)};
+                    static_cast<uint8_t>(uy), static_cast<uint8_t>(uy >> 8),
+                    static_cast<uint8_t>(wheel)};
   report->setValue(buf, sizeof(buf));
   reportCallbacks.sent = false;
   report->notify();
@@ -118,7 +125,7 @@ void HidMouse::begin() {
   report = hid->inputReport(1);
   subscription = static_cast<BLE2902*>(report->getDescriptorByUUID(BLEUUID(uint16_t(0x2902))));
   report->setCallbacks(&reportCallbacks);
-  uint8_t neutral[5] = {};
+  uint8_t neutral[6] = {};
   report->setValue(neutral, sizeof(neutral));
   hid->manufacturer()->setValue("No Mouse Team");
   hid->pnp(0x01, 0x02e5, 0x0001, 0x0100);
@@ -141,6 +148,7 @@ void HidMouse::begin() {
 
 void HidMouse::clearMotion() {
   delta_ = Vec2();
+  wheel_ = 0;
   samples_ = 0;
   historyNext_ = historyCount_ = 0;
 }
@@ -157,11 +165,12 @@ bool HidMouse::syncConnection() {
   return (connection & 1) && subscription->getNotifications();
 }
 
-void HidMouse::accumulate(Vec2 delta) {
+void HidMouse::accumulate(Vec2 delta, float wheel) {
   if (freezing_ || !(connection_ & 1)) return;
   ++samples_;
   delta_.x = clampf(delta_.x + delta.x, -32767, 32767);
   delta_.y = clampf(delta_.y + delta.y, -32767, 32767);
+  wheel_ = clampf(wheel_ + wheel, -127, 127);
 }
 
 // Queues a move that cancels everything sent since `sinceMs`.
@@ -219,9 +228,11 @@ void HidMouse::service(uint32_t now) {
   if (buttons_ || freezing_ || samples_ < cfg::REPORT_MS * cfg::SAMPLE_HZ / 1000) return;
   samples_ = 0;
   const int16_t x = static_cast<int16_t>(delta_.x), y = static_cast<int16_t>(delta_.y);
-  if ((x || y) && sendReport(0, x, y)) {
+  const int8_t wheel = static_cast<int8_t>(wheel_);  // whole notches; the fraction carries over
+  if ((x || y || wheel) && sendReport(0, x, y, wheel)) {
     delta_.x -= x;
     delta_.y -= y;
+    wheel_ -= wheel;
     history_[historyNext_] = {now, x, y};
     historyNext_ = (historyNext_ + 1) % HISTORY;
     if (historyCount_ < HISTORY) ++historyCount_;

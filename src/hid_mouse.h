@@ -4,7 +4,7 @@
 class HidMouse {
  public:
   void begin();
-  void accumulate(Vec2 delta);
+  void accumulate(Vec2 delta, float wheel = 0);  // wheel in notches, + = scroll up
   void click(ClickButton button, uint32_t now);
   void service(uint32_t now);
   void stopMotion(uint32_t now);
@@ -25,6 +25,7 @@ class HidMouse {
   void setRewind(uint32_t sinceMs);
   void sendClick(uint32_t now);
   Vec2 delta_;
+  float wheel_ = 0;
   MotionReport history_[HISTORY] = {};
   int historyNext_ = 0, historyCount_ = 0;
   uint32_t connection_ = 0, samples_ = 0, clickAt_ = 0;

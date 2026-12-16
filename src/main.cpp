@@ -135,14 +135,18 @@ void processSample(const ImuSample& sample) {
   if (flick) {
     mouseOn = !mouseOn;
     // Turning off: undo the cursor jump the flick itself caused.
-    if (mouseOn) mouse.stopMotion(now);
-    else mouse.rewind(now - flickAgoMs - cfg::TOGGLE_MARGIN_MS, now);
+    if (mouseOn) {
+      mouse.stopMotion(now);
+      pointer.resetScroll();
+    } else {
+      mouse.rewind(now - flickAgoMs - cfg::TOGGLE_MARGIN_MS, now);
+    }
     Serial.println(mouseOn ? "Mouse ON (flick again to turn off)" : "Mouse OFF (flick to turn on)");
   }
   if (!mouseOn) return;
   // A flick's jolt can look like a tap. Real taps come with the hand turning slowly.
   if (found && toggle.recentPeakDps(cfg::CLICK_GATE_MS) <= cfg::CLICK_GATE_DPS) mouse.click(tap.button, now);
-  mouse.accumulate(rate * cfg::DT);
+  mouse.accumulate(rate * cfg::DT, pointer.scrollRate() * cfg::DT);
 }
 }  // namespace
 
@@ -186,14 +190,11 @@ void loop() {
         Serial.println("IMU readings interrupted.");
       }
       sensorReady = result != Mpu6050::Result::Offline;
-      // A short gap leaves the gyro bias and gravity valid, so the cursor carries on. Only the tap and
-      // flick detectors need unbroken samples. Recalibrating would stop the mouse until the hand is still.
-      if (sensorReady && calibrated) {
-        clicks.reset();
-        toggle.reset();
-      } else {
-        calibrate();
-      }
+      // A short gap leaves the gyro bias and gravity valid, so the cursor carries on. Recalibrating would
+      // stop the mouse until the hand is still. Only the tap filters need unbroken samples. The flick must
+      // survive a gap, because the jolt of a flick can itself interrupt the sensor.
+      if (sensorReady && calibrated) clicks.reset();
+      else calibrate();
     }
     if (saveProfile) saveClickProfile();
   }
